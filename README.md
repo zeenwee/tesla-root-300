@@ -8,7 +8,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 
 ---
 
-## 特性（v2，F1–F14）
+## 特性（v2，F1–F16）
 
 | # | 功能 | 说明 |
 |---|---|---|
@@ -21,7 +21,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 | F4 | `/config?fixip=<url>` | 写入 NVS `fixip_url`；`/` 与 `/config` 回显 `fixip_set` |
 | F5 | agent 设备自愈 | 按 `/sys/block/sd*/size == 262144`（128 MiB）自动找设备节点，每 15 轮复检（不再写死 `/dev/sda`） |
 | F6 | 心跳 + 重触发 | `msc_write` 命中 LBA 131400..131460 记心跳；车机扫过盘但 45s 无心跳时 `MSC.mediaPresent(false→true)` 重枚举（最多 6 次、退避 15s 递增），重触发车机 udev pvscan |
-| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f14`） |
+| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f16`） |
 | F8 | **Wi-Fi 连接界面** | `GET /scan?start=1`（异步）+ `GET /scan` 轮询返回附近 2.4GHz Wi-Fi 列表；`/ui` 提供「扫描 → 点选 SSID → 输密码 → 连接 / 忘记」界面（可连任意 2.4GHz 热点，不限于编译期默认值） |
 | F9 | **自动安装 PlaidBox** | agent 在 root 后的自动流程里后台下载并执行 `DEFAULT_PLAIDBOX_URL`（默认官方 `https://plaidbox.lolis.in/install.sh`）；已安装且已挂载则跳过重装；`/config?plaidbox=<url>` 可改/清空（空串=禁用）；`/` 与 `/config` 增加 `plaidbox_set`；安装日志在车机 `/tmp/pb_install.log` |
 | F10 | **流程进度 UI** | agent 把当前阶段写成 `"<stage>\|<text>\n"` 到 LBA 131600（`PROG_LBA`，512B），跑 install.sh 时每 2s 把最新一行输出写回；`/` 增加 `flow_stage`（0–5）/`flow_text`/`flow_age`；`/ui` 顶部新增「流程进度」卡片：6 步列表（连接 2.4GHz Wi-Fi → 车机扫描 → root → SSH 引导 → PlaidBox → 完成）+ 进度条 + 最新消息与更新时间 |
@@ -29,6 +29,8 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 | F12 | **官方 App 自动安装** | PlaidBox 就绪后，agent 按 `DEFAULT_APPS` / NVS `apps` 补装缺失的官方 App（默认 6 个：`sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one`）：`appstore-ctl.sh install /tmp/pb_req.json`（参数必须是文件），已装（`installed.json` 命中该 id）跳过，单个失败重试 1 次并继续，结果写进 `flow_text`（`App i/n <id> 安装成功/失败`）；`/config?apps=<列表>`（逗号/空格分隔，≤200 字符，空串=关闭）；`/` 与 `/config` 增加 `apps_set`/`apps`；`/ui` 新增「官方 App 自动安装」卡片 |
 | F14 | **Atom pe49 候选轮换（命中即固定）** | Atom blob 的 pe49 取自 65 个 D 平移候选（`0x69C77 + D`，D=-0x200..+0x200 步长 0x10；`#58 = 0x69E17` 为内置默认）：每次 F6 重枚举把下一个候选写进 Atom blob 的 RAM 副本（偏移 10044 的 6 位十进制数 + 重算 LVM2 两处 CRC：`mda_header`@4096、`raw_locn[0].crc`@4152）；收到 agent 心跳即锁定并停止轮换。`chip=atom` 从 #58 轮换余下 64 个；`chip=auto` 先试 AMD 一次，失败后遍历 65 个 Atom 候选（约 16 秒/个、最多 65 次重枚举）；`/` 增加 `atom_cand`/`atom_d`/`atom_fixed`/`auto_locked`；`POST /config?atom_cand=0..64` 可手动指定（锁定）；首次车机扫描前不轮换（最多 6 次重枚举），首次扫描后宽限 20 秒再开始轮换 |
 | F13 | **多芯片支持（P4 / C6 / C5）** | 同一源码新增 ESP32-P4 构建（`p4_net.h`）：`tools/build.ps1 -Variant s3|p4-16m|p4-32m|all`。P4-ETH-M（32MB）：开机 MDIO 探测 IP101 PHY（GPIO31/52/51）→ 有线以太网（DHCP；15s 无租约回落 192.168.77.1/30，PC 侧 192.168.77.2/30）；P4+C6（16MB）/ P4+C5（32MB）：ESP-Hosted SDIO Wi-Fi（CLK18 CMD19 D0-3 14-17 RST54；C5 用 `tools/patch_c5_hosted.py` 打补丁的 transport 对象 + 20MHz SDIO）→ AP+STA / `/ui` / `/cmd` 与 S3 一致；`/` 增加 `board`（S3 / P4-ETH / P4-WIFI）；有线板 `/scan` 返回 raw=-3（无 Wi-Fi）；`tools/flash.ps1` 用 `esptool flash-id` 自动识别芯片+Flash 容量选镜像 |
+| F15 | **流程超时显示** | `/` 增加 `flow_elapsed`（当前步已等待秒数）/ `flow_timeout`（该步超时阈值）/ `flow_overtime`（是否已超时）；阈值 stage2=90s、stage3=60s、stage4=150s，其余 0 表示不计超时；`/ui` 流程卡片在活动步显示「· 已等 X」与「本步已等待 X / 超时阈值 Y」，一旦超时整行标红提示「⚠ 已超时：本步已等待 X（阈值 Y），疑似卡住」；判定逻辑抽成 `flow_snapshot()`，`/` 与看门狗共用 |
+| F16 | **流程自愈 + agent 修复** | stage 3/4 持续超时 30 秒且 agent 心跳仍在线（判定为卡死）→ 板子通过 `/cmd` 同通道写入 kill 命令（读 `/run/lvm` `/run` `/dev/shm` `/tmp` `/root` `/var/run` 六处 `.lvmagent.pid` 并 kill）→ 等心跳停止（≤15 秒）→ `mediaPresent` 重枚举 → 车机重新 pvscan → 新 agent 重跑自动流程；每次启动最多 5 次。同时修 agent 脚本：fixip 改为 `curl -fsS -m 6 "$UF" -o /tmp/fixip.sh` + `timeout 20 /bin/sh /tmp/fixip.sh`（不再走管道，避免 curl 失败被 sh 吞掉）；PlaidBox `install.sh` 是 bash 脚本，有 `bash` 就用 `bash` 跑；写进度前若设备节点失效会重新 `pick_d` |
 
 ---
 
@@ -39,6 +41,12 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 ![ui-preview](docs/ui-preview/ui-preview.png)
 
 > 离线预览页（mock 数据，可直接用浏览器打开）：[docs/ui-preview/ui-preview.html](docs/ui-preview/ui-preview.html)
+
+F15 流程超时显示（第 4 步已等待 1 分 15 秒、超过 60 秒阈值 → 整步标红）：
+
+![ui-preview-overtime](docs/ui-preview/ui-preview-overtime.png)
+
+> 离线预览页：[docs/ui-preview/ui-preview-overtime.html](docs/ui-preview/ui-preview-overtime.html)
 
 ---
 
@@ -73,7 +81,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 ```
 tesla-root-300/
 ├─ firmware/esp32-lvm-gadget/
-│  ├─ esp32-lvm-gadget.ino   # 固件源码（v2 F1–F13；顶部有 7 个 DEFAULT_* 可填）
+│  ├─ esp32-lvm-gadget.ino   # 固件源码（v2 F1–F16；顶部有 7 个 DEFAULT_* 可填）
 │  ├─ p4_net.h               # F13：P4 网络层（ETH-M 有线 IP101 / ESP-Hosted C6·C5 Wi-Fi，运行时探测板型）
 │  ├─ hosted_clock_patch.h   # ESP-Hosted SDIO 时钟覆盖声明（C5 用 20MHz）
 │  ├─ src/p4_hosted_clock.c  # 上面声明的实现（链接器 --wrap=esp_hosted_sdio_set_config）
@@ -186,7 +194,7 @@ pwsh -File tools\flash.ps1 -Full            # 仅 S3：写 16MB merged.bin @0x0�
    `ssh -i <id_tesla> -p 2200 root@127.0.0.1 "curl -fsSL https://plaidbox.lolis.in/install.sh | bash"`
    （PlaidBox 为第三方项目：[jiahao2333/PlaidBox](https://github.com/jiahao2333/PlaidBox)）
 
-验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f14"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
+验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f16"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
 
 ---
 

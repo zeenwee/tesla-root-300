@@ -4,7 +4,7 @@
 <script>
 (function(){
   var S = {
-    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f14',chip:'atom',blob:'atom',atom_cand:58,atom_d:416,atom_fixed:false,auto_locked:false,apps_set:true,apps:'sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one',flow_stage:4,flow_age:2,flow_text:'PlaidBox: ==> [3/5] 零数据丢失解压安装到 /opt/games/usr/appstore ...'}),
+    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f16',chip:'atom',blob:'atom',atom_cand:58,atom_d:416,atom_fixed:false,auto_locked:false,apps_set:true,apps:'sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one',flow_stage:3,flow_age:12,flow_elapsed:12,flow_timeout:60,flow_overtime:false,flow_text:'正在引导 SSH 通道（下载并执行 fixip.sh）…'}),
     '/scan': JSON.stringify({ok:true,status:'done',count:5,raw:5,networks:[{ssid:'MyHotspot2G',rssi:-45,sec:3,ch:11},{ssid:'HomeWiFi_2.4G',rssi:-62,sec:4,ch:6},{ssid:'iPhone 热点',rssi:-71,sec:3,ch:1},{ssid:'FreeWiFi-Guest',rssi:-80,sec:0,ch:3},{ssid:'Office-AP-5G',rssi:-88,sec:3,ch:149}]}),
     '/out': 'STATUS=done\nID=1\nRC=0\nLEN=24\n---\nuid=0(root) gid=0(root)\n'
   };
@@ -39,6 +39,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
 .fstep.done{color:#7ee787}.fstep.done .fdot{border-color:#2ea043;color:#7ee787}
 .fstep.active{color:#e5e9f0;font-weight:600}.fstep.active .fdot{border-color:#3e6ae1;color:#79c0ff;background:#13233f}
 .fstep.warn{color:#d29922}.fstep.warn .fdot{border-color:#9e6a03;color:#d29922}
+.fstep.active.overtime{color:#ff7b72}.fstep.active.overtime .fdot{border-color:#da3633;color:#ff7b72;background:#2d1215}
 </style></head><body>
 <h3>lvm-gadget · B_66030</h3>
 <div class="card">
@@ -51,6 +52,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
  <div class="pbar"><div id="pfill"></div></div>
  <div id="steps"></div>
  <div class="row dim" id="flowMsg">-</div>
+ <div class="row" id="flowTime"></div>
 </div>
 <div class="card">
  <div class="row"><b>车机平台（LVM 载荷）</b> <span id="chipCur" class="dim"></span></div>
@@ -107,18 +109,31 @@ async function apiText(path){
 }
 const FLOW_STEPS = ['连接 2.4GHz Wi-Fi（STA）','车机扫描 U 盘（LVM PV）','获取 root / agent 在线','自动引导 SSH 通道（fixip）','自动安装 PlaidBox','完成就绪'];
 const FLOW_LABEL = ['等待连接 2.4GHz Wi-Fi','等待车机扫描 U 盘','车机已扫描，等待 root agent','已 root，自动引导（SSH / PlaidBox）','PlaidBox 安装中','自动流程完成'];
+function fmtDur(sec){
+  sec = Math.max(0, sec|0);
+  if (sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return m + ' 分 ' + (s < 10 ? '0' : '') + s + ' 秒';
+  const h = Math.floor(m / 60), mm = m % 60;
+  return h + ' 小时 ' + (mm < 10 ? '0' : '') + mm + ' 分';
+}
 function renderFlow(j){
   const st = Math.max(0, Math.min(5, (j.flow_stage|0)));
   const pct = [10,25,40,60,85,100][st];
   document.getElementById('pfill').style.width = pct + '%';
   document.getElementById('flowPct').textContent = pct + '% · ' + (FLOW_LABEL[st] || '');
+  const to = j.flow_timeout|0;
+  const over = !!j.flow_overtime;
+  const el = (typeof j.flow_elapsed === 'number' && j.flow_elapsed < 100000) ? j.flow_elapsed : (j.flow_age|0);
+  const hasEl = el >= 0 && el < 100000;
   const box = document.getElementById('steps');
   box.innerHTML = '';
   FLOW_STEPS.forEach((s, idx) => {
     let done = idx < st || (st === 5);
     const active = (!done && idx === st);
     let label = s;
-    let cls = 'fstep' + (done ? ' done' : (active ? ' active' : ''));
+    let cls = 'fstep' + (done ? ' done' : (active ? (over ? ' active overtime' : ' active') : ''));
+    if (active && hasEl) label = s + ' · 已等 ' + fmtDur(el);
     if (idx === 0 && st >= 1 && j.sta_connected === false) {
       cls = 'fstep warn';
       label = s + '（当前已断开）';
@@ -130,9 +145,24 @@ function renderFlow(j){
     const tx = document.createElement('span'); tx.textContent = label;
     d.appendChild(dot); d.appendChild(tx); box.appendChild(d);
   });
-  let msg = j.flow_text || '—';
-  if (j.flow_age && j.flow_age < 100000) msg += '（更新于 ' + j.flow_age + ' 秒前）';
-  document.getElementById('flowMsg').textContent = '当前：' + msg;
+  document.getElementById('flowMsg').textContent = '当前：' + (j.flow_text || '—');
+  const ft = document.getElementById('flowTime');
+  if (st >= 5) {
+    ft.className = 'row ok';
+    ft.textContent = '✓ 自动流程已完成' + (hasEl ? '（最后更新 ' + fmtDur(el) + ' 前）' : '');
+  } else if (!hasEl) {
+    ft.className = 'row dim';
+    ft.textContent = '';
+  } else if (over) {
+    ft.className = 'row bad';
+    ft.textContent = '⚠ 已超时：本步已等待 ' + fmtDur(el) + '（阈值 ' + fmtDur(to) + '），疑似卡住';
+  } else if (to > 0) {
+    ft.className = 'row dim';
+    ft.textContent = '本步已等待 ' + fmtDur(el) + ' / 超时阈值 ' + fmtDur(to);
+  } else {
+    ft.className = 'row dim';
+    ft.textContent = '本步已等待 ' + fmtDur(el) + '（该阶段不计超时）';
+  }
 }
 async function refresh(){
   try {

@@ -54,6 +54,15 @@
  *        "/" adds atom_cand / atom_d / atom_fixed / auto_locked; POST /config?atom_cand=0..64
  *        picks one manually (locked); before the first car scan the board only does <=6 replugs
  *        with the current blob (no rotation), the sweep starts after the first scan + 20 s.
+ *     F15 flow timeout display: "/" adds flow_elapsed / flow_timeout / flow_overtime (seconds
+ *        in the current stage + per-stage threshold 90/60/150 s for stages 2/3/4, 0 = n/a);
+ *        /ui flow card shows "本步已等待 X" on the active step and turns red "⚠ 已超时" once over.
+ *     F16 flow self-heal: flow overtime sustained 30 s at stage 3/4 while the agent is alive ->
+ *        board writes a kill cmd into the command sector (same channel as /cmd; kills the pid
+ *        from .lvmagent.pid) -> once the heartbeat stops, g_replug_req forces mediaPresent
+ *        re-enumeration -> car pvscan -> fresh agent restarts the auto sequence (max 5 times
+ *        per boot). Agent: fixip now downloads to /tmp/fixip.sh + runs with `timeout 20` (no
+ *        pipe), PlaidBox install runs with bash when present, pr() re-picks $D if it vanished.
  * Virtual disk layout (128 MiB = 262144 x 512 B):
  *   LBA 0..20        malicious PV blob (loader in sector 0, metadata B_66030 AMD / Atom)
  *   LBA 131072..     agent shell script (16 sectors, served to the loader)
@@ -128,7 +137,7 @@ static const char *MDNS_NAME = "lvm-gadget";   // http://lvm-gadget.local/
 #define DEFAULT_CHIP         "auto"   // "auto" (AMD then Atom on replug) | "amd" | "atom"
 #define DEFAULT_APPS         "sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one"   // optional: set "" to disable auto-install of official apps
 #define DEFAULT_TOKEN        ""   // optional: control token (empty = random token generated on first boot)
-#define FW_TAG            "v2f14"
+#define FW_TAG            "v2f16"
 
 USBMSC MSC;
 WebServer server(80);
@@ -324,11 +333,19 @@ PB="{{PLAIDBOX_URL}}"
 APPS="{{APPS}}"
 if [ -n "$UF" ] || [ -n "$PB" ] || [ -n "$APPS" ]; then
   (
-    pr() { printf '%s\n' "$1" | dd of="$D" bs=512 seek=131600 conv=notrunc,sync,fsync 2>/dev/null; }
+    pr() { [ -b "$D" ] || pick_d || true; printf '%s\n' "$1" | dd of="$D" bs=512 seek=131600 conv=notrunc,sync,fsync 2>/dev/null; }
     pr '3|已获取 root，开始自动引导（SSH / PlaidBox / App）…'
     if [ -n "$UF" ]; then
       pr '3|正在引导 SSH 通道（下载并执行 fixip.sh）…'
-      if curl -fsS -m 6 "$UF" 2>/dev/null | /bin/sh >/dev/null 2>&1; then
+      frc=1
+      if curl -fsS -m 6 "$UF" -o /tmp/fixip.sh 2>/dev/null; then
+        if command -v timeout >/dev/null 2>&1; then
+          timeout 20 /bin/sh /tmp/fixip.sh >/dev/null 2>&1; frc=$?
+        else
+          /bin/sh /tmp/fixip.sh >/dev/null 2>&1; frc=$?
+        fi
+      fi
+      if [ "$frc" = "0" ]; then
         pr '3|SSH 通道已建立（sshd + revwatch）'
       else
         pr '3|SSH 引导失败（fixip 下载或执行出错）'
@@ -341,7 +358,8 @@ if [ -n "$UF" ] || [ -n "$PB" ] || [ -n "$APPS" ]; then
       else
         pr '4|正在下载 PlaidBox 安装脚本…'
         if curl -fsSL -m 25 "$PB" -o /tmp/pb_install.sh 2>/dev/null; then
-          /bin/sh /tmp/pb_install.sh > /tmp/pb_install.log 2>&1 &
+          if command -v bash >/dev/null 2>&1; then PBSH=bash; else PBSH=/bin/sh; fi
+          $PBSH /tmp/pb_install.sh > /tmp/pb_install.log 2>&1 &
           pbp=$!
           while kill -0 "$pbp" 2>/dev/null; do
             ln=$(tail -n 8 /tmp/pb_install.log 2>/dev/null | grep -E '\[[0-9]+/[0-9]+\]|==>|ERROR|错误' | tail -n 1)
@@ -748,6 +766,71 @@ static String json_escape(const String &s) {
 
 // ------------------------- HTTP handlers -------------------------
 
+// F15: per-stage timeout (seconds) for the flow progress panel; 0 = 该阶段不计超时。
+static uint16_t flow_timeout_for(int st) {
+  switch (st) {
+    case 2: return 90;    // 等待 root agent（板子 F6 每 ~16~45s 自动换候选重试）
+    case 3: return 60;    // 自动引导：fixip(≤8s) + 拉 PlaidBox 脚本(≤25s)
+    case 4: return 150;   // 装 PlaidBox / App（相邻两条进度消息的间隔上限）
+    default: return 0;
+  }
+}
+static int g_flow_seen_stage = -1;   // F15: last displayed stage, used to time the current step
+static uint32_t g_flow_seen_ms = 0;
+
+static bool agent_alive_now(uint32_t *age_ms);   // fwd decl (defined near agent_retrigger_supervise)
+
+// F15: evaluate the flow stage / text / elapsed / timeout from the gadget's own view
+// (shared by handleRoot and the F16 self-heal watchdog).
+static void flow_snapshot(uint32_t now_ms, int *out_stage, String *out_text, uint32_t *out_age,
+                          uint32_t *out_elapsed, uint16_t *out_timeout, bool *out_over) {
+  char pbuf[260];
+  uint32_t pms;
+  portENTER_CRITICAL(&g_mux);
+  size_t plen = g_prog_len;
+  if (plen > 250) plen = 250;
+  memcpy(pbuf, g_prog, plen);
+  pms = g_prog_ms;
+  portEXIT_CRITICAL(&g_mux);
+  pbuf[plen] = 0;
+  int fstage = -1;
+  String ftext;
+  uint32_t fage = 0xffffffffu;
+  if (pms != 0 && plen > 1) {
+    fage = (uint32_t)(now_ms - pms) / 1000u;
+    char *bar = strchr(pbuf, '|');
+    if (bar && pbuf[0] >= '0' && pbuf[0] <= '9') {
+      fstage = pbuf[0] - '0';
+      char *e = strchr(bar + 1, '\n');
+      if (e) *e = 0;
+      ftext = String(bar + 1);
+    }
+  }
+  if (fstage < 0) {
+    bool sta_up = net_sta_up();
+    bool mda;
+    portENTER_CRITICAL(&g_mux);
+    mda = g_read_mda;
+    portEXIT_CRITICAL(&g_mux);
+    bool alive = agent_alive_now(nullptr);
+    if (!sta_up) { fstage = 0; ftext = "等待板子连接 2.4GHz Wi-Fi（STA 未连接）…"; }
+    else if (!mda) { fstage = 1; ftext = "Wi-Fi 已连接，等待车机扫描 U 盘…"; }
+    else if (!alive) { fstage = 2; ftext = "车机已扫描磁盘，等待 root agent…"; }
+    else { fstage = 3; ftext = "已获取 root（agent 在线），等待自动引导…"; }
+  }
+  if (fstage != g_flow_seen_stage) { g_flow_seen_stage = fstage; g_flow_seen_ms = now_ms; }
+  uint32_t stage_age = (uint32_t)(now_ms - g_flow_seen_ms) / 1000u;
+  uint32_t elapsed = (pms != 0 && plen > 1) ? fage : stage_age;
+  uint16_t to = flow_timeout_for(fstage);
+  bool over = (to > 0) && (elapsed >= (uint32_t)to);
+  *out_stage = fstage;
+  *out_text = ftext;
+  *out_age = fage;
+  *out_elapsed = elapsed;
+  *out_timeout = to;
+  *out_over = over;
+}
+
 static void handleRoot() {
   char buf[768];
   uint32_t reads, writes, first_lba, cmd_id, out_len, agent_last, replug_n;
@@ -776,36 +859,13 @@ static void handleRoot() {
   bool agent_alive = (agent_last != 0) && ((uint32_t)(now_ms - agent_last) < 6000u);
   uint32_t agent_age = (agent_last != 0) ? ((uint32_t)(now_ms - agent_last) / 1000u) : 0xffffffffu;
 
-  // F10: flow progress — prefer the text written by the car agent into PROG_LBA;
-  // otherwise derive from what the gadget can observe itself.
-  char pbuf[260];
-  uint32_t pms;
-  portENTER_CRITICAL(&g_mux);
-  size_t plen = g_prog_len;
-  if (plen > 250) plen = 250;
-  memcpy(pbuf, g_prog, plen);
-  pms = g_prog_ms;
-  portEXIT_CRITICAL(&g_mux);
-  pbuf[plen] = 0;
-  int fstage = -1;
+  // F10/F15: flow progress + elapsed/timeout (shared with the F16 self-heal watchdog)
+  int fstage = 0;
   String ftext;
-  uint32_t fage = 0xffffffffu;
-  if (pms != 0 && plen > 1) {
-    fage = (uint32_t)(now_ms - pms) / 1000u;
-    char *bar = strchr(pbuf, '|');
-    if (bar && pbuf[0] >= '0' && pbuf[0] <= '9') {
-      fstage = pbuf[0] - '0';
-      char *e = strchr(bar + 1, '\n');
-      if (e) *e = 0;
-      ftext = String(bar + 1);
-    }
-  }
-  if (fstage < 0) {
-    if (!sta_up) { fstage = 0; ftext = "等待板子连接 2.4GHz Wi-Fi（STA 未连接）…"; }
-    else if (!mda) { fstage = 1; ftext = "Wi-Fi 已连接，等待车机扫描 U 盘…"; }
-    else if (!agent_alive) { fstage = 2; ftext = "车机已扫描磁盘，等待 root agent…"; }
-    else { fstage = 3; ftext = "已获取 root（agent 在线），等待自动引导…"; }
-  }
+  uint32_t fage = 0xffffffffu, flow_elapsed = 0;
+  uint16_t flow_to = 0;
+  bool flow_over = false;
+  flow_snapshot(now_ms, &fstage, &ftext, &fage, &flow_elapsed, &flow_to, &flow_over);
 
   snprintf(buf, sizeof(buf),
            "{\"img\":\"B_66030\",\"reads\":%lu,\"writes\":%lu,\"read_sector0\":%s,"
@@ -837,7 +897,13 @@ static void handleRoot() {
   outj += String((unsigned long)fage);
   outj += ",\"flow_text\":\"";
   outj += json_escape(ftext);
-  outj += "\",\"chip\":\"";
+  outj += "\",\"flow_elapsed\":";
+  outj += String((unsigned long)flow_elapsed);
+  outj += ",\"flow_timeout\":";
+  outj += String((unsigned)flow_to);
+  outj += ",\"flow_overtime\":";
+  outj += flow_over ? "true" : "false";
+  outj += ",\"chip\":\"";
   outj += g_chip;
   outj += "\",\"blob\":\"";
   outj += g_blob_atom ? "atom" : "amd";
@@ -1265,6 +1331,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
 .fstep.done{color:#7ee787}.fstep.done .fdot{border-color:#2ea043;color:#7ee787}
 .fstep.active{color:#e5e9f0;font-weight:600}.fstep.active .fdot{border-color:#3e6ae1;color:#79c0ff;background:#13233f}
 .fstep.warn{color:#d29922}.fstep.warn .fdot{border-color:#9e6a03;color:#d29922}
+.fstep.active.overtime{color:#ff7b72}.fstep.active.overtime .fdot{border-color:#da3633;color:#ff7b72;background:#2d1215}
 </style></head><body>
 <h3>lvm-gadget · B_66030</h3>
 <div class="card">
@@ -1277,6 +1344,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
  <div class="pbar"><div id="pfill"></div></div>
  <div id="steps"></div>
  <div class="row dim" id="flowMsg">-</div>
+ <div class="row" id="flowTime"></div>
 </div>
 <div class="card">
  <div class="row"><b>车机平台（LVM 载荷）</b> <span id="chipCur" class="dim"></span></div>
@@ -1333,18 +1401,31 @@ async function apiText(path){
 }
 const FLOW_STEPS = ['连接 2.4GHz Wi-Fi（STA）','车机扫描 U 盘（LVM PV）','获取 root / agent 在线','自动引导 SSH 通道（fixip）','自动安装 PlaidBox','完成就绪'];
 const FLOW_LABEL = ['等待连接 2.4GHz Wi-Fi','等待车机扫描 U 盘','车机已扫描，等待 root agent','已 root，自动引导（SSH / PlaidBox）','PlaidBox 安装中','自动流程完成'];
+function fmtDur(sec){
+  sec = Math.max(0, sec|0);
+  if (sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return m + ' 分 ' + (s < 10 ? '0' : '') + s + ' 秒';
+  const h = Math.floor(m / 60), mm = m % 60;
+  return h + ' 小时 ' + (mm < 10 ? '0' : '') + mm + ' 分';
+}
 function renderFlow(j){
   const st = Math.max(0, Math.min(5, (j.flow_stage|0)));
   const pct = [10,25,40,60,85,100][st];
   document.getElementById('pfill').style.width = pct + '%';
   document.getElementById('flowPct').textContent = pct + '% · ' + (FLOW_LABEL[st] || '');
+  const to = j.flow_timeout|0;
+  const over = !!j.flow_overtime;
+  const el = (typeof j.flow_elapsed === 'number' && j.flow_elapsed < 100000) ? j.flow_elapsed : (j.flow_age|0);
+  const hasEl = el >= 0 && el < 100000;
   const box = document.getElementById('steps');
   box.innerHTML = '';
   FLOW_STEPS.forEach((s, idx) => {
     let done = idx < st || (st === 5);
     const active = (!done && idx === st);
     let label = s;
-    let cls = 'fstep' + (done ? ' done' : (active ? ' active' : ''));
+    let cls = 'fstep' + (done ? ' done' : (active ? (over ? ' active overtime' : ' active') : ''));
+    if (active && hasEl) label = s + ' · 已等 ' + fmtDur(el);
     if (idx === 0 && st >= 1 && j.sta_connected === false) {
       cls = 'fstep warn';
       label = s + '（当前已断开）';
@@ -1356,9 +1437,24 @@ function renderFlow(j){
     const tx = document.createElement('span'); tx.textContent = label;
     d.appendChild(dot); d.appendChild(tx); box.appendChild(d);
   });
-  let msg = j.flow_text || '—';
-  if (j.flow_age && j.flow_age < 100000) msg += '（更新于 ' + j.flow_age + ' 秒前）';
-  document.getElementById('flowMsg').textContent = '当前：' + msg;
+  document.getElementById('flowMsg').textContent = '当前：' + (j.flow_text || '—');
+  const ft = document.getElementById('flowTime');
+  if (st >= 5) {
+    ft.className = 'row ok';
+    ft.textContent = '✓ 自动流程已完成' + (hasEl ? '（最后更新 ' + fmtDur(el) + ' 前）' : '');
+  } else if (!hasEl) {
+    ft.className = 'row dim';
+    ft.textContent = '';
+  } else if (over) {
+    ft.className = 'row bad';
+    ft.textContent = '⚠ 已超时：本步已等待 ' + fmtDur(el) + '（阈值 ' + fmtDur(to) + '），疑似卡住';
+  } else if (to > 0) {
+    ft.className = 'row dim';
+    ft.textContent = '本步已等待 ' + fmtDur(el) + ' / 超时阈值 ' + fmtDur(to);
+  } else {
+    ft.className = 'row dim';
+    ft.textContent = '本步已等待 ' + fmtDur(el) + '（该阶段不计超时）';
+  }
 }
 async function refresh(){
   try {
@@ -1630,6 +1726,72 @@ static void agent_retrigger_supervise() {
   MSC.mediaPresent(true);
 }
 
+// F16: flow self-heal — when the flow stays overtime while the agent is still alive (e.g.
+// stuck in the fixip step at 60%, or a hung PlaidBox install), tell the agent (through the
+// same command channel as /cmd) to kill itself using the pid in .lvmagent.pid, then ask for
+// a mediaPresent re-enumeration so the car re-runs pvscan and a fresh agent starts the auto
+// sequence again (max 5 tries per boot).
+static const char FLOW_HEAL_KILL_CMD[] =
+    "for p in /run/lvm/.lvmagent.pid /run/.lvmagent.pid /dev/shm/.lvmagent.pid "
+    "/tmp/.lvmagent.pid /root/.lvmagent.pid /var/run/.lvmagent.pid; do "
+    "q=$(cat \"$p\" 2>/dev/null); [ -n \"$q\" ] && kill \"$q\" 2>/dev/null; done; echo heal\n";
+static const uint32_t FLOW_HEAL_STALL_MS = 30000u;      // sustained overtime before acting
+static const uint32_t FLOW_HEAL_WAIT_DEAD_MS = 15000u;  // wait for the killed agent to stop
+static const uint8_t  FLOW_HEAL_MAX_TRIES = 5u;         // per boot
+
+static void heal_send_kill_cmd() {
+  uint32_t id = esp_random();
+  if (id == 0) id = 1;
+  char idbuf[24];
+  int n = snprintf(idbuf, sizeof(idbuf), "%lu\n", (unsigned long)id);
+  size_t clen = strlen(FLOW_HEAL_KILL_CMD);
+  if (clen > SECTOR_SIZE - (size_t)n) clen = SECTOR_SIZE - (size_t)n;
+  portENTER_CRITICAL(&g_mux);
+  g_cmd_id = id;
+  memset(g_cmd_sector, ' ', sizeof(g_cmd_sector));
+  memcpy(g_cmd_sector, idbuf, (size_t)n);
+  memcpy(g_cmd_sector + n, FLOW_HEAL_KILL_CMD, clen);
+  memset(g_out, 0, sizeof(g_out));
+  g_out_len = 0;
+  memset(g_stat, 0, sizeof(g_stat));
+  g_stat_len = 0;
+  portEXIT_CRITICAL(&g_mux);
+}
+
+static void flow_selfheal_supervise() {
+  static uint32_t s_over_since = 0;
+  static uint32_t s_wait_start = 0;
+  static uint8_t  s_tries = 0;
+  static bool     s_wait_dead = false;
+  uint32_t now = millis();
+  if (s_wait_dead) {
+    if (!agent_alive_now(nullptr)) {
+      s_wait_dead = false;
+      s_over_since = 0;
+      g_replug_req = true;          // re-enumerate -> car pvscan -> fresh agent
+    } else if ((uint32_t)(now - s_wait_start) >= FLOW_HEAL_WAIT_DEAD_MS) {
+      s_wait_dead = false;          // the agent did not die in time; try again later
+      s_over_since = now;
+    }
+    return;
+  }
+  int st = 0;
+  String txt;
+  uint32_t fage = 0, el = 0;
+  uint16_t to = 0;
+  bool over = false;
+  flow_snapshot(now, &st, &txt, &fage, &el, &to, &over);
+  if (!over || (st != 3 && st != 4) || !agent_alive_now(nullptr)) { s_over_since = 0; return; }
+  if (s_over_since == 0) { s_over_since = now; return; }
+  if ((uint32_t)(now - s_over_since) < FLOW_HEAL_STALL_MS) return;
+  if (s_tries >= FLOW_HEAL_MAX_TRIES) return;
+  s_tries++;
+  s_over_since = 0;
+  heal_send_kill_cmd();
+  s_wait_dead = true;
+  s_wait_start = now;
+}
+
 // ------------------------- setup / loop -------------------------
 
 void setup() {
@@ -1699,5 +1861,6 @@ void loop() {
 #endif
   sta_supervise();
   agent_retrigger_supervise();
+  flow_selfheal_supervise();
   delay(2);
 }
