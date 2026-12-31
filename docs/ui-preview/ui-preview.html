@@ -4,19 +4,21 @@
 <script>
 (function(){
   var S = {
-    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.8.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,replug_count:0,sta_ssid:'HUAWEI_59E7'}),
-    '/scan': JSON.stringify({ok:true,count:5,networks:[{ssid:'HUAWEI_59E7',rssi:-45,sec:3,ch:11},{ssid:'HomeWiFi_2.4G',rssi:-62,sec:4,ch:6},{ssid:'iPhone 热点',rssi:-71,sec:3,ch:1},{ssid:'FreeWiFi-Guest',rssi:-80,sec:0,ch:3},{ssid:'Office-AP-5G',rssi:-88,sec:3,ch:149}]}),
+    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f9',flow_stage:4,flow_age:2,flow_text:'PlaidBox: ==> [3/5] 零数据丢失解压安装到 /opt/games/usr/appstore ...'}),
+    '/scan': JSON.stringify({ok:true,status:'done',count:5,raw:5,networks:[{ssid:'MyHotspot2G',rssi:-45,sec:3,ch:11},{ssid:'HomeWiFi_2.4G',rssi:-62,sec:4,ch:6},{ssid:'iPhone 热点',rssi:-71,sec:3,ch:1},{ssid:'FreeWiFi-Guest',rssi:-80,sec:0,ch:3},{ssid:'Office-AP-5G',rssi:-88,sec:3,ch:149}]}),
     '/out': 'STATUS=done\nID=1\nRC=0\nLEN=24\n---\nuid=0(root) gid=0(root)\n'
   };
   function mk(t){ return {ok:true,status:200,text:function(){return Promise.resolve(t);},json:function(){return Promise.resolve(JSON.parse(t));}}; }
   window.fetch = function(url, opts){
-    var p = String(url).split('?')[0];
-    if (p === '/config') return Promise.resolve(mk(JSON.stringify({ok:true,sta_connected:true,sta_ip:'192.168.8.39',ssid:'HomeWiFi_2.4G',fixip_set:true,token:'demo-token-12345678'})));
+    var u = String(url), p = u.split('?')[0];
+    if (p === '/config') return Promise.resolve(mk(JSON.stringify({ok:true,sta_connected:true,sta_ip:'192.168.1.39',ssid:'HomeWiFi_2.4G',fixip_set:true,plaidbox_set:true,token:'demo-token-12345678'})));
     if (p === '/cmd') return Promise.resolve(mk('ok id=1 len=2\n'));
+    if (p === '/scan' && u.indexOf('start=1') >= 0) return Promise.resolve(mk('{"ok":true,"started":true,"raw":-1}'));
     return Promise.resolve(mk(S[p] !== undefined ? S[p] : '{"ok":true}'));
   };
 })();
 </script>
+
 <style>
 body{font-family:ui-monospace,Consolas,monospace;margin:12px;background:#0f1115;color:#d8dee9;font-size:13px}
 h3{margin:0 0 8px;font-size:15px}
@@ -30,12 +32,24 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
 .wnet{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;margin:3px 0;border:1px solid #2a2f3a;border-radius:6px;background:#12151b;cursor:pointer}
 .wnet:active{background:#1c2230}
 .wnet.sel{border-color:#3e6ae1}
+.pbar{height:8px;background:#0b0d11;border:1px solid #232936;border-radius:5px;overflow:hidden;margin:6px 0}
+#pfill{height:100%;width:0;background:linear-gradient(90deg,#3e6ae1,#7ee787);transition:width .3s}
+.fstep{display:flex;align-items:center;gap:8px;margin:5px 0;color:#8b93a1}
+.fdot{display:inline-flex;width:20px;height:20px;border-radius:50%;border:1px solid #3a4250;align-items:center;justify-content:center;font-size:11px;flex:0 0 20px}
+.fstep.done{color:#7ee787}.fstep.done .fdot{border-color:#2ea043;color:#7ee787}
+.fstep.active{color:#e5e9f0;font-weight:600}.fstep.active .fdot{border-color:#3e6ae1;color:#79c0ff;background:#13233f}
 </style></head><body>
 <h3>lvm-gadget · B_66030</h3>
 <div class="card">
  <div class="row">STA: <span id="sta" class="dim">loading…</span></div>
  <div class="row dim" id="ap">AP …</div>
  <div class="row">控制 token：<code id="tok">…</code></div>
+</div>
+<div class="card">
+ <div class="row"><b>流程进度</b> <span id="flowPct" class="dim"></span></div>
+ <div class="pbar"><div id="pfill"></div></div>
+ <div id="steps"></div>
+ <div class="row dim" id="flowMsg">-</div>
 </div>
 <div class="card">
  <div class="row dim">root 命令（≤480 字节、单行；车机 agent 以 root 执行）</div>
@@ -74,6 +88,31 @@ async function apiText(path){
   if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + t);
   return t;
 }
+const FLOW_STEPS = ['车机扫描 U 盘（LVM PV）','获取 root / agent 在线','自动引导 SSH 通道（fixip）','自动安装 PlaidBox','完成就绪'];
+const FLOW_LABEL = ['等待车机扫描 U 盘','车机已扫描，等待 root agent','已 root，等待/进行自动引导','SSH 引导 / PlaidBox 安装','PlaidBox 安装中','自动流程完成'];
+const FLOW_ACTIVE = [0,1,2,2,3,4];
+function renderFlow(j){
+  const st = Math.max(0, Math.min(5, (j.flow_stage|0)));
+  const pct = [5,20,40,65,85,100][st];
+  document.getElementById('pfill').style.width = pct + '%';
+  document.getElementById('flowPct').textContent = pct + '% · ' + (FLOW_LABEL[st] || '');
+  const box = document.getElementById('steps');
+  box.innerHTML = '';
+  const act = FLOW_ACTIVE[st];
+  FLOW_STEPS.forEach((s, idx) => {
+    const done = idx < act || (st === 5);
+    const active = (!done && idx === act);
+    const d = document.createElement('div');
+    d.className = 'fstep' + (done ? ' done' : (active ? ' active' : ''));
+    const dot = document.createElement('span'); dot.className = 'fdot';
+    dot.textContent = done ? '✓' : String(idx + 1);
+    const tx = document.createElement('span'); tx.textContent = s;
+    d.appendChild(dot); d.appendChild(tx); box.appendChild(d);
+  });
+  let msg = j.flow_text || '—';
+  if (j.flow_age && j.flow_age < 100000) msg += '（更新于 ' + j.flow_age + ' 秒前）';
+  document.getElementById('flowMsg').textContent = '当前：' + msg;
+}
 async function refresh(){
   try {
     const j = JSON.parse(await apiText('/'));
@@ -82,7 +121,9 @@ async function refresh(){
       : '<span class="bad">未连接</span>（请在下方扫描/选择 Wi-Fi）';
     document.getElementById('ap').textContent = 'AP ' + j.ap_ip + ' · reads=' + j.reads + ' writes=' + j.writes +
       ' sector0=' + j.read_sector0 + ' label=' + j.read_label + ' mda=' + j.read_mda +
-      ' cmd_id=' + j.cmd_id + ' out_len=' + j.out_len + ' uptime=' + j.uptime + 's';
+      ' cmd_id=' + j.cmd_id + ' out_len=' + j.out_len + ' uptime=' + j.uptime + 's fw=' + (j.fw || '?') +
+      ' fixip=' + (j.fixip_set ? 1 : 0) + ' plaidbox=' + (j.plaidbox_set ? 1 : 0);
+    renderFlow(j);
   } catch (e) {
     document.getElementById('sta').textContent = 'status error: ' + e.message;
   }
@@ -125,37 +166,60 @@ async function cfg(fields){
   return j;
 }
 function note(t, ok){ const m = document.getElementById('msg'); m.textContent = t; m.className = 'row ' + (ok ? 'ok' : 'bad'); }
+function renderWifiList(nets){
+  const box = document.getElementById('wifiList');
+  const cur = document.getElementById('ssid').value.trim();
+  if (!nets.length) { box.innerHTML = '<div class="row dim">没有扫到网络：确认热点是 2.4GHz 且在范围内</div>'; return; }
+  box.innerHTML = '';
+  nets.forEach(n => {
+    const d = document.createElement('div');
+    d.className = 'wnet' + (n.ssid === cur ? ' sel' : '');
+    const a = document.createElement('span');
+    a.textContent = (n.sec ? '🔒 ' : '') + n.ssid;
+    const b = document.createElement('span');
+    b.className = 'dim';
+    b.textContent = n.rssi + ' dBm · ch' + n.ch;
+    d.appendChild(a); d.appendChild(b);
+    d.onclick = () => {
+      document.getElementById('ssid').value = n.ssid;
+      box.querySelectorAll('.wnet').forEach(e => e.classList.remove('sel'));
+      d.classList.add('sel');
+      document.getElementById('pass').focus();
+      note('已选择：' + n.ssid + '（输入密码后点「保存并连接」）', true);
+    };
+    box.appendChild(d);
+  });
+}
 async function scanWifi(){
   const box = document.getElementById('wifiList');
   const btn = document.getElementById('btnScan');
   btn.disabled = true;
-  box.innerHTML = '<div class="row dim">扫描中…（约 2~4 秒）</div>';
+  box.innerHTML = '<div class="row dim">扫描中…（约 2~5 秒）</div>';
   try {
-    const j = JSON.parse(await apiText('/scan'));
-    const nets = j.networks || [];
-    if (!nets.length) { box.innerHTML = '<div class="row dim">没有扫到网络：确认热点是 2.4GHz 且在范围内</div>'; return; }
-    box.innerHTML = '';
-    const cur = document.getElementById('ssid').value.trim();
-    nets.forEach(n => {
-      const d = document.createElement('div');
-      d.className = 'wnet' + (n.ssid === cur ? ' sel' : '');
-      const a = document.createElement('span');
-      a.textContent = (n.sec ? '🔒 ' : '') + n.ssid;
-      const b = document.createElement('span');
-      b.className = 'dim';
-      b.textContent = n.rssi + ' dBm · ch' + n.ch;
-      d.appendChild(a); d.appendChild(b);
-      d.onclick = () => {
-        document.getElementById('ssid').value = n.ssid;
-        box.querySelectorAll('.wnet').forEach(e => e.classList.remove('sel'));
-        d.classList.add('sel');
-        document.getElementById('pass').focus();
-        note('已选择：' + n.ssid + '（输入密码后点「保存并连接」）', true);
-      };
-      box.appendChild(d);
-    });
-  } catch (e) {
-    box.innerHTML = '<div class="row bad">扫描失败: ' + e.message + '</div>';
+    let sj;
+    try {
+      sj = JSON.parse(await apiText('/scan?start=1'));
+    } catch (e) {
+      box.innerHTML = '<div class="row bad">扫描请求失败: ' + e.message + '（AP 可能瞬断，请再点一次「扫描附近 Wi-Fi」）</div>';
+      return;
+    }
+    if (sj.started === false) {
+      box.innerHTML = '<div class="row bad">扫描启动失败 (raw=' + sj.raw + ')：稍等几秒重试</div>';
+      return;
+    }
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      let j;
+      try { j = JSON.parse(await apiText('/scan')); } catch (e) { continue; }
+      if (j.status === 'running') continue;
+      if (j.ok === false || j.status === 'failed') {
+        box.innerHTML = '<div class="row bad">扫描失败 (raw=' + j.raw + ')：稍后再试</div>';
+        return;
+      }
+      renderWifiList(j.networks || []);
+      return;
+    }
+    box.innerHTML = '<div class="row bad">扫描超时：再点一次「扫描附近 Wi-Fi」</div>';
   } finally { btn.disabled = false; }
 }
 async function saveWifi(){
