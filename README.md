@@ -21,13 +21,13 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 | F4 | `/config?fixip=<url>` | 写入 NVS `fixip_url`；`/` 与 `/config` 回显 `fixip_set` |
 | F5 | agent 设备自愈 | 按 `/sys/block/sd*/size == 262144`（128 MiB）自动找设备节点，每 15 轮复检（不再写死 `/dev/sda`） |
 | F6 | 心跳 + 重触发 | `msc_write` 命中 LBA 131400..131460 记心跳；车机扫过盘但 45s 无心跳时 `MSC.mediaPresent(false→true)` 重枚举（最多 6 次、退避 15s 递增），重触发车机 udev pvscan |
-| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f13`） |
+| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f14`） |
 | F8 | **Wi-Fi 连接界面** | `GET /scan?start=1`（异步）+ `GET /scan` 轮询返回附近 2.4GHz Wi-Fi 列表；`/ui` 提供「扫描 → 点选 SSID → 输密码 → 连接 / 忘记」界面（可连任意 2.4GHz 热点，不限于编译期默认值） |
 | F9 | **自动安装 PlaidBox** | agent 在 root 后的自动流程里后台下载并执行 `DEFAULT_PLAIDBOX_URL`（默认官方 `https://plaidbox.lolis.in/install.sh`）；已安装且已挂载则跳过重装；`/config?plaidbox=<url>` 可改/清空（空串=禁用）；`/` 与 `/config` 增加 `plaidbox_set`；安装日志在车机 `/tmp/pb_install.log` |
 | F10 | **流程进度 UI** | agent 把当前阶段写成 `"<stage>\|<text>\n"` 到 LBA 131600（`PROG_LBA`，512B），跑 install.sh 时每 2s 把最新一行输出写回；`/` 增加 `flow_stage`（0–5）/`flow_text`/`flow_age`；`/ui` 顶部新增「流程进度」卡片：6 步列表（连接 2.4GHz Wi-Fi → 车机扫描 → root → SSH 引导 → PlaidBox → 完成）+ 进度条 + 最新消息与更新时间 |
 | F11 | **Atom 车机支持（Intel MCU2 / ice）** | 新增第二套 LVM 载荷 `usb_blob_atom.h`：在 AMD `B_66030` 上只改 stripe `pe49` 417287→433687（=0x69c77+0x1A0）与 `pe61` 266562673→266586921（0xfe3cb29），并重算 LVM2 两处 CRC（mda_header + raw_locn[0]）；`sha256 5ea143f9…75e2e`。`POST /config?chip=amd|atom|auto`（默认 `auto`）；`auto` 时每次 F6 重枚举在 AMD↔Atom 间交替（上限 6 次 → 各 3 次）；`/` 与 `/config` 增加 `chip`（模式）/`blob`（生效载荷）；`/ui` 新增「车机平台（LVM 载荷）」卡片 |
 | F12 | **官方 App 自动安装** | PlaidBox 就绪后，agent 按 `DEFAULT_APPS` / NVS `apps` 补装缺失的官方 App（默认 6 个：`sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one`）：`appstore-ctl.sh install /tmp/pb_req.json`（参数必须是文件），已装（`installed.json` 命中该 id）跳过，单个失败重试 1 次并继续，结果写进 `flow_text`（`App i/n <id> 安装成功/失败`）；`/config?apps=<列表>`（逗号/空格分隔，≤200 字符，空串=关闭）；`/` 与 `/config` 增加 `apps_set`/`apps`；`/ui` 新增「官方 App 自动安装」卡片 |
-| F14 | **Atom pe49 候选轮换（命中即固定）** | Atom blob 的 pe49 取自 65 个 D 平移候选（`0x69C77 + D`，D=-0x200..+0x200 步长 0x10；`#58 = 0x69E17` 为内置默认）：每次 F6 重枚举把下一个候选写进 Atom blob 的 RAM 副本（偏移 10044 的 6 位十进制数 + 重算 LVM2 两处 CRC：`mda_header`@4096、`raw_locn[0].crc`@4152）；收到 agent 心跳即锁定并停止轮换。`chip=atom` 从 #58 轮换余下 64 个；`chip=auto` 先试 AMD 一次，失败后遍历 65 个 Atom 候选（约 16 秒/个、最多 65 次重枚举）；`/` 增加 `atom_cand`/`atom_d`/`atom_fixed`/`auto_locked`；`POST /config?atom_cand=0..64` 可手动指定（锁定） |
+| F14 | **Atom pe49 候选轮换（命中即固定）** | Atom blob 的 pe49 取自 65 个 D 平移候选（`0x69C77 + D`，D=-0x200..+0x200 步长 0x10；`#58 = 0x69E17` 为内置默认）：每次 F6 重枚举把下一个候选写进 Atom blob 的 RAM 副本（偏移 10044 的 6 位十进制数 + 重算 LVM2 两处 CRC：`mda_header`@4096、`raw_locn[0].crc`@4152）；收到 agent 心跳即锁定并停止轮换。`chip=atom` 从 #58 轮换余下 64 个；`chip=auto` 先试 AMD 一次，失败后遍历 65 个 Atom 候选（约 16 秒/个、最多 65 次重枚举）；`/` 增加 `atom_cand`/`atom_d`/`atom_fixed`/`auto_locked`；`POST /config?atom_cand=0..64` 可手动指定（锁定）；首次车机扫描前不轮换（最多 6 次重枚举），首次扫描后宽限 20 秒再开始轮换 |
 | F13 | **多芯片支持（P4 / C6 / C5）** | 同一源码新增 ESP32-P4 构建（`p4_net.h`）：`tools/build.ps1 -Variant s3|p4-16m|p4-32m|all`。P4-ETH-M（32MB）：开机 MDIO 探测 IP101 PHY（GPIO31/52/51）→ 有线以太网（DHCP；15s 无租约回落 192.168.77.1/30，PC 侧 192.168.77.2/30）；P4+C6（16MB）/ P4+C5（32MB）：ESP-Hosted SDIO Wi-Fi（CLK18 CMD19 D0-3 14-17 RST54；C5 用 `tools/patch_c5_hosted.py` 打补丁的 transport 对象 + 20MHz SDIO）→ AP+STA / `/ui` / `/cmd` 与 S3 一致；`/` 增加 `board`（S3 / P4-ETH / P4-WIFI）；有线板 `/scan` 返回 raw=-3（无 Wi-Fi）；`tools/flash.ps1` 用 `esptool flash-id` 自动识别芯片+Flash 容量选镜像 |
 
 ---
@@ -186,7 +186,7 @@ pwsh -File tools\flash.ps1 -Full            # 仅 S3：写 16MB merged.bin @0x0�
    `ssh -i <id_tesla> -p 2200 root@127.0.0.1 "curl -fsSL https://plaidbox.lolis.in/install.sh | bash"`
    （PlaidBox 为第三方项目：[jiahao2333/PlaidBox](https://github.com/jiahao2333/PlaidBox)）
 
-验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f13"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
+验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f14"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
 
 ---
 
