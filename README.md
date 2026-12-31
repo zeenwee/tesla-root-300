@@ -28,6 +28,16 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 
 ---
 
+## /ui 预览
+
+板子 Web 控制台（`http://192.168.4.1/ui` 或 STA IP），顶部即「流程进度」卡片（F10），下方是 root 命令通道与 Wi-Fi 扫描连接（F8）：
+
+![ui-preview](docs/ui-preview/ui-preview.png)
+
+> 离线预览页（mock 数据，可直接用浏览器打开）：[docs/ui-preview/ui-preview.html](docs/ui-preview/ui-preview.html)
+
+---
+
 ## 工作原理
 
 ```
