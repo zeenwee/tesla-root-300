@@ -164,6 +164,7 @@ pwsh -File tools\flash.ps1 -Full            # 仅 S3：写 16MB merged.bin @0x0�
 
 - S3 默认模式只写 `bootloader@0x0` + `partitions@0x8000` + `app@0x10000` → 保留 NVS（Wi-Fi/token/fixip_url 不丢）。
 - P4 两个变体（`p4-16m` 16MB / `p4-32m` 32MB）都是**整片 merged 写 @0x0，会清空 NVS**：脚本按 `esptool flash-id` 的 Flash 容量自动选镜像。
+- auto 模式：探测（`--after no-reset`）停在 bootloader stub 后，写入用 `--before no-reset` 直接接管同一条连接（不复位、不重连，避免原生 USB 复位导致 COM 口消失）；手动 `-Chip` 时才用 `default-reset`。
 - 刷完自动复位，板子枚举为 `ESP32 LVM2-PV-Debug USB Device`（128 MiB 虚拟盘；**Windows 提示格式化不要点**）。
 
 ---

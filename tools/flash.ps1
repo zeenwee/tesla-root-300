@@ -14,6 +14,9 @@ param(
 #     s3      -> ESP32-S3   : bootloader@0x0 + partitions@0x8000 + app@0x10000 (preserves NVS); -Full = merged@0x0 (wipes NVS)
 #     p4-16m  -> ESP32-P4 16MB (P4 + ESP32-C6 board)      : merged.bin @0x0 (wipes NVS)
 #     p4-32m  -> ESP32-P4 32MB (P4-ETH-M / P4 + ESP32-C5): merged.bin @0x0 (wipes NVS)
+# Detection (flash-id) leaves the chip in the bootloader stub (--after no-reset); the write below
+# then attaches to that same connection with --before no-reset (no reset, no port re-enumeration).
+# Only a manual -Chip (probe skipped) falls back to --before default-reset.
 # Board must be in ROM download mode: hold BOOT -> tap RESET -> release BOOT
 #   (serial port USB\VID_303A&PID_1001).
 
@@ -62,6 +65,7 @@ if (-not $Port) {
     exit 1
 }
 
+$probed = $false
 if ($Chip -eq 'auto') {
     Write-Host "检测芯片与 Flash ($Port) ..."
     $probeOut = & $esptool --port $Port --before default-reset --after no-reset flash-id 2>&1 | Out-String
@@ -81,6 +85,7 @@ if ($Chip -eq 'auto') {
         Write-Host '无法自动识别芯片，请用 -Chip s3 | p4-16m | p4-32m 手动指定。' -ForegroundColor Yellow
         exit 1
     }
+    $probed = $true
     Write-Host "识别结果 : $Chip"
 }
 
@@ -117,17 +122,22 @@ if ($Chip -eq 's3') {
     $modeTxt = "ESP32-P4 ($Chip) full image merged.bin @0x0 (wipes NVS)"
 }
 
+# After a probe the stub is still running: reuse that connection instead of resetting the chip
+# (a reset on native-USB boards re-enumerates the port and drops the COM handle mid-connect).
+$before = 'default-reset'
+if ($probed) { $before = 'no-reset' }
 $ea = @('--chip', $chipFlag, '--port', $Port, '--baud', "$Baud",
-        '--before', 'default-reset', '--after', 'hard-reset') + $flashArgs
+        '--before', $before, '--after', 'hard-reset') + $flashArgs
 
 Write-Host "串口     : $Port"
 Write-Host "模式     : $modeTxt"
+if ($probed) { Write-Host '连接方式 : 探测后停在 bootloader，不复位直接接着刷（--before no-reset）' }
 Write-Host ("命令     : esptool.exe " + ($ea -join ' '))
 if ($DryRun) { Write-Host '(DryRun)'; exit 0 }
 
 & $esptool @ea
 if ($LASTEXITCODE) {
-    Write-Host "烧录失败 (exit=$LASTEXITCODE)。可尝试降低速率： -Baud 115200" -ForegroundColor Red
+    Write-Host "烧录失败 (exit=$LASTEXITCODE)。可尝试：1) 重进下载模式（BOOT+RESET）后加 -Chip 手动指定再刷；2) 降速 -Baud 115200；3) 关掉占用串口的程序 / 换 USB 口直连" -ForegroundColor Red
     exit $LASTEXITCODE
 }
 Write-Host '烧录成功，板子已重启进入新固件。' -ForegroundColor Green
