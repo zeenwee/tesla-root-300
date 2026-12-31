@@ -24,7 +24,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 | F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f9`） |
 | F8 | **Wi-Fi 连接界面** | `GET /scan?start=1`（异步）+ `GET /scan` 轮询返回附近 2.4GHz Wi-Fi 列表；`/ui` 提供「扫描 → 点选 SSID → 输密码 → 连接 / 忘记」界面（可连任意 2.4GHz 热点，不限于编译期默认值） |
 | F9 | **自动安装 PlaidBox** | agent 在 root 后的自动流程里后台下载并执行 `DEFAULT_PLAIDBOX_URL`（默认官方 `https://plaidbox.lolis.in/install.sh`）；已安装且已挂载则跳过重装；`/config?plaidbox=<url>` 可改/清空（空串=禁用）；`/` 与 `/config` 增加 `plaidbox_set`；安装日志在车机 `/tmp/pb_install.log` |
-| F10 | **流程进度 UI** | agent 把当前阶段写成 `"<stage>\|<text>\n"` 到 LBA 131600（`PROG_LBA`，512B），跑 install.sh 时每 2s 把最新一行输出写回；`/` 增加 `flow_stage`（0–5）/`flow_text`/`flow_age`；`/ui` 顶部新增「流程进度」卡片：5 步列表（车机扫描 → root → SSH 引导 → PlaidBox → 完成）+ 进度条 + 最新消息与更新时间 |
+| F10 | **流程进度 UI** | agent 把当前阶段写成 `"<stage>\|<text>\n"` 到 LBA 131600（`PROG_LBA`，512B），跑 install.sh 时每 2s 把最新一行输出写回；`/` 增加 `flow_stage`（0–5）/`flow_text`/`flow_age`；`/ui` 顶部新增「流程进度」卡片：6 步列表（连接 2.4GHz Wi-Fi → 车机扫描 → root → SSH 引导 → PlaidBox → 完成）+ 进度条 + 最新消息与更新时间 |
 
 ---
 
@@ -195,7 +195,7 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
 - 仅 2.4GHz Wi-Fi；AP+STA 共用射频。
 - HTTP/token 均为明文，仅用于可信局域网；默认 AP 密码 `lvmtest123` 建议在源码中修改。
 - 车机重启后 `/tmp` 与内存挂载失效：需等板子重新触发（F6 或拔插）让 agent 自动 `fixip` 重建隧道（F9 也会在检测到未挂载时重装）；PlaidBox 用同一条 install 命令可 3 秒重激活。
-- F10 的进度文本由车机 agent 写回 LBA 131600，agent 未跑起来前（stage 0/1/2）由板子按自身遥测推断；`flow_age` 为距最近一次写入的秒数（从未写入时为一个极大值）。
+- F10 的进度文本由车机 agent 写回 LBA 131600，agent 未跑起来前（stage 0–3：Wi-Fi → 车机扫描 → 等 agent → 已 root）由板子按自身遥测推断；`flow_age` 为距最近一次写入的秒数（从未写入时为一个极大值）。
 
 ---
 

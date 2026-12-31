@@ -32,7 +32,8 @@
  *        /config?plaidbox=<url> (empty = disable) and "/" reports plaidbox_set;
  *     F10 flow progress: agent reports "<stage>|<text>" into LBA 131600 (PROG_LBA) while the
  *        auto sequence runs; "/" exposes flow_stage/flow_age/flow_text and /ui shows a
- *        5-step progress panel with the latest message.
+ *        6-step progress panel (Wi-Fi link -> car scan -> root -> SSH -> PlaidBox -> done)
+ *        with the latest message; stages 0..2 are inferred by the gadget when no text yet.
  *
  * Virtual disk layout (128 MiB = 262144 x 512 B):
  *   LBA 0..20        malicious PV blob (loader in sector 0, metadata B_66030)
@@ -155,7 +156,7 @@ PB="{{PLAIDBOX_URL}}"
 if [ -n "$UF" ] || [ -n "$PB" ]; then
   (
     pr() { printf '%s\n' "$1" | dd of="$D" bs=512 seek=131600 conv=notrunc,sync,fsync 2>/dev/null; }
-    pr '2|已获取 root，开始自动引导（SSH / PlaidBox）…'
+    pr '3|已获取 root，开始自动引导（SSH / PlaidBox）…'
     if [ -n "$UF" ]; then
       pr '3|正在引导 SSH 通道（下载并执行 fixip.sh）…'
       if curl -fsS -m 6 "$UF" 2>/dev/null | /bin/sh >/dev/null 2>&1; then
@@ -545,9 +546,10 @@ static void handleRoot() {
     }
   }
   if (fstage < 0) {
-    if (!mda) { fstage = 0; ftext = "等待车机扫描 U 盘…"; }
-    else if (!agent_alive) { fstage = 1; ftext = "车机已扫描磁盘，等待 root agent…"; }
-    else { fstage = 2; ftext = "已获取 root（agent 在线），等待自动引导…"; }
+    if (!sta_up) { fstage = 0; ftext = "等待板子连接 2.4GHz Wi-Fi（STA 未连接）…"; }
+    else if (!mda) { fstage = 1; ftext = "Wi-Fi 已连接，等待车机扫描 U 盘…"; }
+    else if (!agent_alive) { fstage = 2; ftext = "车机已扫描磁盘，等待 root agent…"; }
+    else { fstage = 3; ftext = "已获取 root（agent 在线），等待自动引导…"; }
   }
 
   snprintf(buf, sizeof(buf),
@@ -929,6 +931,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
 .fdot{display:inline-flex;width:20px;height:20px;border-radius:50%;border:1px solid #3a4250;align-items:center;justify-content:center;font-size:11px;flex:0 0 20px}
 .fstep.done{color:#7ee787}.fstep.done .fdot{border-color:#2ea043;color:#7ee787}
 .fstep.active{color:#e5e9f0;font-weight:600}.fstep.active .fdot{border-color:#3e6ae1;color:#79c0ff;background:#13233f}
+.fstep.warn{color:#d29922}.fstep.warn .fdot{border-color:#9e6a03;color:#d29922}
 </style></head><body>
 <h3>lvm-gadget · B_66030</h3>
 <div class="card">
@@ -979,25 +982,29 @@ async function apiText(path){
   if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + t);
   return t;
 }
-const FLOW_STEPS = ['车机扫描 U 盘（LVM PV）','获取 root / agent 在线','自动引导 SSH 通道（fixip）','自动安装 PlaidBox','完成就绪'];
-const FLOW_LABEL = ['等待车机扫描 U 盘','车机已扫描，等待 root agent','已 root，等待/进行自动引导','SSH 引导 / PlaidBox 安装','PlaidBox 安装中','自动流程完成'];
-const FLOW_ACTIVE = [0,1,2,2,3,4];
+const FLOW_STEPS = ['连接 2.4GHz Wi-Fi（STA）','车机扫描 U 盘（LVM PV）','获取 root / agent 在线','自动引导 SSH 通道（fixip）','自动安装 PlaidBox','完成就绪'];
+const FLOW_LABEL = ['等待连接 2.4GHz Wi-Fi','等待车机扫描 U 盘','车机已扫描，等待 root agent','已 root，自动引导（SSH / PlaidBox）','PlaidBox 安装中','自动流程完成'];
 function renderFlow(j){
   const st = Math.max(0, Math.min(5, (j.flow_stage|0)));
-  const pct = [5,20,40,65,85,100][st];
+  const pct = [10,25,40,60,85,100][st];
   document.getElementById('pfill').style.width = pct + '%';
   document.getElementById('flowPct').textContent = pct + '% · ' + (FLOW_LABEL[st] || '');
   const box = document.getElementById('steps');
   box.innerHTML = '';
-  const act = FLOW_ACTIVE[st];
   FLOW_STEPS.forEach((s, idx) => {
-    const done = idx < act || (st === 5);
-    const active = (!done && idx === act);
+    let done = idx < st || (st === 5);
+    const active = (!done && idx === st);
+    let label = s;
+    let cls = 'fstep' + (done ? ' done' : (active ? ' active' : ''));
+    if (idx === 0 && st >= 1 && j.sta_connected === false) {
+      cls = 'fstep warn';
+      label = s + '（当前已断开）';
+    }
     const d = document.createElement('div');
-    d.className = 'fstep' + (done ? ' done' : (active ? ' active' : ''));
+    d.className = cls;
     const dot = document.createElement('span'); dot.className = 'fdot';
     dot.textContent = done ? '✓' : String(idx + 1);
-    const tx = document.createElement('span'); tx.textContent = s;
+    const tx = document.createElement('span'); tx.textContent = label;
     d.appendChild(dot); d.appendChild(tx); box.appendChild(d);
   });
   let msg = j.flow_text || '—';
