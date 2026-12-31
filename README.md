@@ -8,7 +8,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 
 ---
 
-## 特性（v2，F1–F12）
+## 特性（v2，F1–F13）
 
 | # | 功能 | 说明 |
 |---|---|---|
@@ -21,12 +21,13 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 | F4 | `/config?fixip=<url>` | 写入 NVS `fixip_url`；`/` 与 `/config` 回显 `fixip_set` |
 | F5 | agent 设备自愈 | 按 `/sys/block/sd*/size == 262144`（128 MiB）自动找设备节点，每 15 轮复检（不再写死 `/dev/sda`） |
 | F6 | 心跳 + 重触发 | `msc_write` 命中 LBA 131400..131460 记心跳；车机扫过盘但 45s 无心跳时 `MSC.mediaPresent(false→true)` 重枚举（最多 6 次、退避 15s 递增），重触发车机 udev pvscan |
-| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f11`） |
+| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f12`） |
 | F8 | **Wi-Fi 连接界面** | `GET /scan?start=1`（异步）+ `GET /scan` 轮询返回附近 2.4GHz Wi-Fi 列表；`/ui` 提供「扫描 → 点选 SSID → 输密码 → 连接 / 忘记」界面（可连任意 2.4GHz 热点，不限于编译期默认值） |
 | F9 | **自动安装 PlaidBox** | agent 在 root 后的自动流程里后台下载并执行 `DEFAULT_PLAIDBOX_URL`（默认官方 `https://plaidbox.lolis.in/install.sh`）；已安装且已挂载则跳过重装；`/config?plaidbox=<url>` 可改/清空（空串=禁用）；`/` 与 `/config` 增加 `plaidbox_set`；安装日志在车机 `/tmp/pb_install.log` |
 | F10 | **流程进度 UI** | agent 把当前阶段写成 `"<stage>\|<text>\n"` 到 LBA 131600（`PROG_LBA`，512B），跑 install.sh 时每 2s 把最新一行输出写回；`/` 增加 `flow_stage`（0–5）/`flow_text`/`flow_age`；`/ui` 顶部新增「流程进度」卡片：6 步列表（连接 2.4GHz Wi-Fi → 车机扫描 → root → SSH 引导 → PlaidBox → 完成）+ 进度条 + 最新消息与更新时间 |
 | F11 | **Atom 车机支持（Intel MCU2 / ice）** | 新增第二套 LVM 载荷 `usb_blob_atom.h`：在 AMD `B_66030` 上只改 stripe `pe49` 417287→433687（=0x69c77+0x1A0）与 `pe61` 266562673→266586921（0xfe3cb29），并重算 LVM2 两处 CRC（mda_header + raw_locn[0]）；`sha256 5ea143f9…75e2e`。`POST /config?chip=amd|atom|auto`（默认 `auto`）；`auto` 时每次 F6 重枚举在 AMD↔Atom 间交替（上限 6 次 → 各 3 次）；`/` 与 `/config` 增加 `chip`（模式）/`blob`（生效载荷）；`/ui` 新增「车机平台（LVM 载荷）」卡片 |
 | F12 | **官方 App 自动安装** | PlaidBox 就绪后，agent 按 `DEFAULT_APPS` / NVS `apps` 补装缺失的官方 App（默认 6 个：`sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one`）：`appstore-ctl.sh install /tmp/pb_req.json`（参数必须是文件），已装（`installed.json` 命中该 id）跳过，单个失败重试 1 次并继续，结果写进 `flow_text`（`App i/n <id> 安装成功/失败`）；`/config?apps=<列表>`（逗号/空格分隔，≤200 字符，空串=关闭）；`/` 与 `/config` 增加 `apps_set`/`apps`；`/ui` 新增「官方 App 自动安装」卡片 |
+| F13 | **多芯片支持（P4 / C6 / C5）** | 同一源码新增 ESP32-P4 构建（`p4_net.h`）：`tools/build.ps1 -Variant s3|p4-16m|p4-32m|all`。P4-ETH-M（32MB）：开机 MDIO 探测 IP101 PHY（GPIO31/52/51）→ 有线以太网（DHCP；15s 无租约回落 192.168.77.1/30，PC 侧 192.168.77.2/30）；P4+C6（16MB）/ P4+C5（32MB）：ESP-Hosted SDIO Wi-Fi（CLK18 CMD19 D0-3 14-17 RST54；C5 用 `tools/patch_c5_hosted.py` 打补丁的 transport 对象 + 20MHz SDIO）→ AP+STA / `/ui` / `/cmd` 与 S3 一致；`/` 增加 `board`（S3 / P4-ETH / P4-WIFI）；有线板 `/scan` 返回 raw=-3（无 Wi-Fi）；`tools/flash.ps1` 用 `esptool flash-id` 自动识别芯片+Flash 容量选镜像 |
 
 ---
 
@@ -71,12 +72,16 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 ```
 tesla-root-300/
 ├─ firmware/esp32-lvm-gadget/
-│  ├─ esp32-lvm-gadget.ino   # 固件源码（v2 F1–F12；顶部有 7 个 DEFAULT_* 可填）
+│  ├─ esp32-lvm-gadget.ino   # 固件源码（v2 F1–F13；顶部有 7 个 DEFAULT_* 可填）
+│  ├─ p4_net.h               # F13：P4 网络层（ETH-M 有线 IP101 / ESP-Hosted C6·C5 Wi-Fi，运行时探测板型）
+│  ├─ hosted_clock_patch.h   # ESP-Hosted SDIO 时钟覆盖声明（C5 用 20MHz）
+│  ├─ src/p4_hosted_clock.c  # 上面声明的实现（链接器 --wrap=esp_hosted_sdio_set_config）
 │  ├─ usb_blob_cmd.h         # B_66030 LVM PV blob（AMD；来自上游 esp32-lvm-gadget，未改）
 │  └─ usb_blob_atom.h        # Atom（Intel MCU2 / ice）变体：pe49/pe61 调参 + 重算 LVM2 两处 CRC
 ├─ tools/
-│  ├─ build.ps1              # 编译（arduino-cli + ESP32 core 3.3.12）
-│  ├─ flash.ps1              # 烧录（自动找串口；默认保留 NVS 的三段刷写）
+│  ├─ build.ps1              # 编译（-Variant s3|p4-16m|p4-32m|all）
+│  ├─ flash.ps1              # 烧录（自动识别芯片/Flash；S3 保留 NVS，P4 整片 merged）
+│  ├─ patch_c5_hosted.py     # P4+C5：给 esp_hosted 的 transport_drv 打 C5 识别补丁（编译 p4-32m 时自动调用）
 │  └─ backup-flash.ps1       # 分块备份 16MB Flash（可选）
 ├─ docs/
 │  ├─ 操作说明.md             # 完整操作说明（刷机/配置/验证/排错）
@@ -95,6 +100,7 @@ tesla-root-300/
 ## 硬件要求
 
 - **ESP32-S3** 板子（推荐 Waveshare ESP32-S3-RS485-CAN：ESP32-S3R8 / 16MB Flash / 8MB OPI PSRAM，USB-C 为原生 USB GPIO19/20）；任何带原生 USB 的 ESP32-S3、≥ 4MB flash 均可。
+- **ESP32-P4** 板（可选，F13）：`ESP32-P4-ETH-M`（32MB Flash，板载 IP101 RJ45 网口，无 Wi-Fi）或 `ESP32-P4 + ESP32-C6`（16MB）/ `ESP32-P4 + ESP32-C5`（32MB）ESP-Hosted 无线板；USB 口同样要接在 P4 原生 **USB-OTG** 上（TinyUSB）。C5 / C6 芯片本身没有 USB-OTG，不能单独当 USB 盘。
 - USB Mode 必须为 **USB-OTG (TinyUSB)**（Arduino IDE 选项；`CDC/MSC/DFU On Boot` 全 Disabled）。
 - 手机热点或路由器必须是 **2.4GHz**（ESP32-S3 仅 2.4G，5GHz 连不上）。
 - 车机：Tesla INFOZ（AMD Ryzen）2026.26.300.x（`B_66030` 对该 lvm 版本实测有效）；已解锁/唤醒、P 档。
@@ -108,7 +114,10 @@ tesla-root-300/
 ```powershell
 # 把 ARDUINO_TOOLCHAIN 指向含 arduino-cli.exe 与 arduino15\ 的目录（设置一次即可）
 $env:ARDUINO_TOOLCHAIN = 'D:\arduino-toolchain'
-pwsh -File tools\build.ps1            # 可选：-Clean、-OutputDir <dir>
+pwsh -File tools\build.ps1                    # ESP32-S3（输出 build\s3）
+pwsh -File tools\build.ps1 -Variant p4-16m    # ESP32-P4 + C6 无线板（16MB，输出 build\p4-16m）
+pwsh -File tools\build.ps1 -Variant p4-32m    # ESP32-P4-ETH-M / P4+C5（32MB，输出 build\p4-32m）
+pwsh -File tools\build.ps1 -Variant all       # 三个一起编（可选：-Clean、-OutputDir <dir>）
 ```
 
 脚本内部使用 FQBN：
@@ -118,7 +127,8 @@ esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB,
 USBMode=default,CDCOnBoot=default,MSCOnBoot=default,DFUOnBoot=default,FlashMode=qio,DebugLevel=none
 ```
 
-产物在 `build/`：`esp32-lvm-gadget.ino.bin`（app）、`.bootloader.bin`、`.partitions.bin`、`.merged.bin`（16MB 整片镜像）。
+产物在 `build/<variant>/`：`esp32-lvm-gadget.ino.bin`（app）、`.bootloader.bin`、`.partitions.bin`、`.merged.bin`（整片镜像；P4 分别为 16MB / 32MB）。
+P4 两个变体用 `esp32:esp32:esp32p4:ChipVariant=postv3,...,PSRAM=enabled,USBMode=default`（USB-OTG TinyUSB）；`p4-32m` 额外用 `-Wl,--wrap=esp_hosted_sdio_set_config` + `tools/patch_c5_hosted.py` 生成的 `transport_drv_c5.o`（脚本自动调用 `python`）。
 
 ### 可选：编译期默认值（零接触）
 
@@ -146,12 +156,14 @@ NVS 里没有对应键时才用它们（NVS 优先）。不填也能用：烧录
 3. 运行：
 
 ```powershell
-pwsh -File tools\flash.ps1              # 自动找串口，默认保留 NVS
-pwsh -File tools\flash.ps1 -Port COM8   # 指定串口
-pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS）
+pwsh -File tools\flash.ps1                  # 自动找串口 + 自动识别芯片/Flash（S3 保留 NVS；P4 整片写）
+pwsh -File tools\flash.ps1 -Port COM8       # 指定串口
+pwsh -File tools\flash.ps1 -Chip s3|p4-16m|p4-32m   # 手动指定目标
+pwsh -File tools\flash.ps1 -Full            # 仅 S3：写 16MB merged.bin @0x0（清空 NVS）
 ```
 
-- 默认模式只写 `bootloader@0x0` + `partitions@0x8000` + `app@0x10000` → 保留 NVS（Wi-Fi/token/fixip_url 不丢）。
+- S3 默认模式只写 `bootloader@0x0` + `partitions@0x8000` + `app@0x10000` → 保留 NVS（Wi-Fi/token/fixip_url 不丢）。
+- P4 两个变体（`p4-16m` 16MB / `p4-32m` 32MB）都是**整片 merged 写 @0x0，会清空 NVS**：脚本按 `esptool flash-id` 的 Flash 容量自动选镜像。
 - 刷完自动复位，板子枚举为 `ESP32 LVM2-PV-Debug USB Device`（128 MiB 虚拟盘；**Windows 提示格式化不要点**）。
 
 ---
@@ -172,7 +184,7 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
    `ssh -i <id_tesla> -p 2200 root@127.0.0.1 "curl -fsSL https://plaidbox.lolis.in/install.sh | bash"`
    （PlaidBox 为第三方项目：[jiahao2333/PlaidBox](https://github.com/jiahao2333/PlaidBox)）
 
-验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f11"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
+验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f12"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
 
 ---
 
@@ -182,7 +194,7 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/` | 公开 | 状态 JSON：`img/reads/writes/read_sector0/read_label/read_mda/read_other/startstop/first_read_lba/cmd_id/out_len/ap_ip/sta_connected/sta_ip/rssi/host/uptime/agent_alive/last_agent_age/fixip_set/plaidbox_set/replug_count/sta_ssid/fw/flow_stage/flow_age/flow_text/chip/blob/apps_set/apps` |
+| GET | `/` | 公开 | 状态 JSON：`img/reads/writes/read_sector0/read_label/read_mda/read_other/startstop/first_read_lba/cmd_id/out_len/ap_ip/sta_connected/sta_ip/rssi/host/uptime/agent_alive/last_agent_age/fixip_set/plaidbox_set/replug_count/sta_ssid/fw/flow_stage/flow_age/flow_text/chip/blob/apps_set/apps/board` |
 | GET | `/events` | 公开 | SCSI 事件日志（最近 160 条） |
 | GET | `/ui` | 公开 | Web 控制台（AP 访问自动内嵌 token；STA 访问需手动填 token） |
 | GET | `/token` | AP 或 token | 控制 token |
@@ -204,6 +216,7 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
 - 车机重启后 `/tmp` 与内存挂载失效：需等板子重新触发（F6 或拔插）让 agent 自动 `fixip` 重建隧道（F9 也会在检测到未挂载时重装）；PlaidBox 用同一条 install 命令可 3 秒重激活。
 - F10 的进度文本由车机 agent 写回 LBA 131600，agent 未跑起来前（stage 0–3：Wi-Fi → 车机扫描 → 等 agent → 已 root）由板子按自身遥测推断；`flow_age` 为距最近一次写入的秒数（从未写入时为一个极大值）。
 - F11 的 Atom（Intel MCU2 / ice）参数来自社区（tesla-rootssh issue #24）在 Atom 300.12 的实测候选，**未在本仓库作者车上做 Atom 实车验证**；选错平台的表现为 `pvscan` 读完元数据后静默退出（`read_mda=true` 而 `agent_alive=false`）。
+- F13：**C5 / C6 芯片本身没有 USB-OTG**（只有 USB-Serial-JTAG），不能单独当 USB 盘，只作为 P4 板的 Wi-Fi 协处理器（ESP-Hosted）；P4-ETH-M 只能有线（DHCP，无租约时 15s 回落 `192.168.77.1/30`，无 AP/Wi-Fi 扫描），同网段客户端视作可信；P4 整片 merged 刷写会清 NVS。
 - F12 自动装 App 走的是车机上的 `appstore-ctl.sh install`（在线拉包），依赖车机外网且 PlaidBox 已就绪；App 的 app_id 以商店目录为准。手动兜底：`/ui` root 命令框 `printf '{"app_id":"<id>"}' > /tmp/pb_req.json && /opt/games/usr/appstore/appstore-ctl.sh install /tmp/pb_req.json`；日志 `/tmp/pb_app_<id>.log`。
 
 ---

@@ -40,7 +40,11 @@
  *     F12 official apps auto-install: once PlaidBox is ready the agent installs any missing
  *        appstore app from DEFAULT_APPS / NVS "apps" (comma/space list, empty = disabled)
  *        via appstore-ctl.sh install <req.json>; ids already listed in installed.json are
- *        skipped; "/config?apps=<list>" edits it and "/" reports apps_set + apps.
+ *        skipped; "/config?apps=<list>" edits it and "/" reports apps_set + apps;
+ *     F13 multi-chip: same sketch also builds for ESP32-P4 (p4_net.h): ESP32-P4-ETH-M wired
+ *        Ethernet (IP101 PHY probe on GPIO31/52/51, DHCP, 192.168.77.1/30 fallback) or
+ *        ESP32-P4 + ESP32-C6 / ESP32-C5 ESP-Hosted Wi-Fi (same AP+STA logic as S3; C5 20MHz
+ *        SDIO + patched transport obj); "/" reports board ("S3" / "P4-ETH" / "P4-WIFI").
  *
  * Virtual disk layout (128 MiB = 262144 x 512 B):
  *   LBA 0..20        malicious PV blob (loader in sector 0, metadata B_66030 AMD / Atom)
@@ -79,6 +83,12 @@
 #include <esp_system.h>
 #include "usb_blob_cmd.h"
 #include "usb_blob_atom.h"
+#include "p4_net.h"
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+#define NET_P4 1
+#else
+#define NET_P4 0
+#endif
 
 #if defined(ARDUINO_USB_MODE) && (ARDUINO_USB_MODE == 1)
 #error "Tools -> USB Mode must be 'USB-OTG (TinyUSB)'; Hardware CDC/JTAG mode cannot run USBMSC."
@@ -110,7 +120,7 @@ static const char *MDNS_NAME = "lvm-gadget";   // http://lvm-gadget.local/
 #define DEFAULT_CHIP         "auto"   // "auto" (AMD then Atom on replug) | "amd" | "atom"
 #define DEFAULT_APPS         "sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one"   // optional: set "" to disable auto-install of official apps
 #define DEFAULT_TOKEN        ""   // optional: control token (empty = random token generated on first boot)
-#define FW_TAG            "v2f11"
+#define FW_TAG            "v2f12"
 
 USBMSC MSC;
 WebServer server(80);
@@ -131,6 +141,71 @@ static uint32_t g_last_replug_try = 0;
 static volatile bool g_blob_atom = false; // F11: false = AMD blob (usb_blob_cmd), true = Atom blob
 static volatile bool g_replug_req = false; // F11: deferred mediaPresent re-enumeration request
 static_assert(sizeof(usb_blob_atom) == USB_BLOB_CMD_LEN, "Atom blob must have the same size as the AMD blob");
+
+// ---- F13: network backend wrappers (S3 Wi-Fi / P4-ETH-M wired / P4 hosted Wi-Fi) ----
+static bool net_is_eth() {
+#if NET_P4
+  return p4IsEth();
+#else
+  return false;
+#endif
+}
+static bool net_has_wifi() { return !net_is_eth(); }
+static bool net_sta_up() {
+#if NET_P4
+  if (p4IsEth()) return g_p4_eth_started && g_p4_eth_link && g_p4_eth_has_ip;
+#endif
+  return WiFi.status() == WL_CONNECTED;
+}
+static String net_sta_ip() {
+#if NET_P4
+  if (p4IsEth()) return net_sta_up() ? ETH.localIP().toString() : String("0.0.0.0");
+#endif
+  return net_sta_up() ? WiFi.localIP().toString() : String("0.0.0.0");
+}
+static String net_ap_ip() {
+#if NET_P4
+  if (p4IsEth()) return net_sta_up() ? ETH.localIP().toString() : String("0.0.0.0");
+#endif
+  return WiFi.softAPIP().toString();
+}
+static int net_rssi() {
+#if NET_P4
+  if (p4IsEth()) return 0;
+#endif
+  return net_sta_up() ? WiFi.RSSI() : 0;
+}
+static String net_sta_ssid() {
+#if NET_P4
+  if (p4IsEth()) return String("ethernet");
+#endif
+  return g_sta_ssid;
+}
+static void net_sta_disconnect() {
+#if NET_P4
+  if (p4IsEth()) return;
+#endif
+  WiFi.disconnect(false, false);
+}
+static void net_sta_begin(const String &ssid, const String &pass) {
+#if NET_P4
+  if (p4IsEth()) return;
+#endif
+  WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : NULL);
+}
+static void net_sta_reconnect() {
+#if NET_P4
+  if (p4IsEth()) return;
+#endif
+  WiFi.reconnect();
+}
+static const char *net_board_name() {
+#if NET_P4
+  return p4IsEth() ? "P4-ETH" : "P4-WIFI";
+#else
+  return "S3";
+#endif
+}
 static uint32_t g_sta_last_try = 0;
 
 static const char AGENT_SCRIPT[] = R"AGENT(#!/bin/sh
@@ -545,6 +620,13 @@ static void load_config() {
 
 static bool is_ap_client() {
   IPAddress ip = server.client().remoteIP();
+#if NET_P4
+  if (p4IsEth()) {
+    IPAddress me = ETH.localIP();
+    if (me == IPAddress(0, 0, 0, 0)) return false;
+    return ip[0] == me[0] && ip[1] == me[1] && ip[2] == me[2];   // same LAN = trusted (like AP subnet)
+  }
+#endif
   return (ip[0] == 192 && ip[1] == 168 && ip[2] == 4);
 }
 
@@ -608,10 +690,10 @@ static void handleRoot() {
   replug_n = g_replug_count;
   portEXIT_CRITICAL(&g_mux);
 
-  bool sta_up = (WiFi.status() == WL_CONNECTED);
-  String sta_ip = sta_up ? WiFi.localIP().toString() : String("0.0.0.0");
-  String ap_ip = WiFi.softAPIP().toString();
-  int rssi = sta_up ? WiFi.RSSI() : 0;
+  bool sta_up = net_sta_up();
+  String sta_ip = net_sta_ip();
+  String ap_ip = net_ap_ip();
+  int rssi = net_rssi();
   uint32_t now_ms = millis();
   bool agent_alive = (agent_last != 0) && ((uint32_t)(now_ms - agent_last) < 6000u);
   uint32_t agent_age = (agent_last != 0) ? ((uint32_t)(now_ms - agent_last) / 1000u) : 0xffffffffu;
@@ -666,8 +748,10 @@ static void handleRoot() {
   String outj(buf);
   outj.remove(outj.length() - 1);
   outj += ",\"sta_ssid\":\"";
-  outj += json_escape(g_sta_ssid);
-  outj += "\",\"fw\":\"" FW_TAG "\",\"plaidbox_set\":";
+  outj += json_escape(net_sta_ssid());
+  outj += "\",\"fw\":\"" FW_TAG "\",\"board\":\"";
+  outj += net_board_name();
+  outj += "\",\"plaidbox_set\":";
   outj += g_plaidbox_url.length() ? "true" : "false";
   outj += ",\"flow_stage\":";
   outj += String(fstage);
@@ -827,7 +911,7 @@ static void handleConfig() {
     g_sta_pass = "";
     g_prefs.putString("ssid", "");
     g_prefs.putString("pass", "");
-    WiFi.disconnect(false, false);
+    net_sta_disconnect();
   } else if (server.hasArg("ssid") && server.arg("ssid").length() > 0) {
     String ssid = server.arg("ssid");
     String pass = server.hasArg("pass") ? server.arg("pass") : g_sta_pass;
@@ -843,8 +927,8 @@ static void handleConfig() {
     g_sta_pass = pass;
     g_prefs.putString("ssid", g_sta_ssid);
     g_prefs.putString("pass", g_sta_pass);
-    WiFi.disconnect(false, false);
-    WiFi.begin(g_sta_ssid.c_str(), g_sta_pass.length() ? g_sta_pass.c_str() : NULL);
+    net_sta_disconnect();
+    net_sta_begin(g_sta_ssid, g_sta_pass);
   }
 
   if (gen) {
@@ -913,13 +997,13 @@ static void handleConfig() {
     rebuild_agent_script();
   }
 
-  bool up = (WiFi.status() == WL_CONNECTED);
+  bool up = net_sta_up();
   String out;
   out.reserve(420);
   out += "{\"ok\":true,\"sta_connected\":";
   out += up ? "true" : "false";
   out += ",\"sta_ip\":\"";
-  out += up ? WiFi.localIP().toString() : String("0.0.0.0");
+  out += net_sta_ip();
   out += "\",\"ssid\":\"";
   out += json_escape(g_sta_ssid);
   out += "\",\"fixip_set\":";
@@ -968,6 +1052,11 @@ struct NetItem { String ssid; int32_t rssi; int sec; int ch; };
 static void handleScan() {
   if (!require_privileged()) return;
   bool start = server.hasArg("start") && server.arg("start") != "0";
+  if (!net_has_wifi()) {   // F13: wired ETH-M board -> no Wi-Fi radio
+    if (start) server.send(200, "application/json", "{\"ok\":false,\"started\":false,\"raw\":-3}");
+    else server.send(200, "application/json", "{\"ok\":false,\"status\":\"failed\",\"raw\":-3}");
+    return;
+  }
   if (start) {
     WiFi.scanDelete();
     int r = WiFi.scanNetworks(true, true);   // async=true, show_hidden=true
@@ -1260,7 +1349,9 @@ async function scanWifi(){
       return;
     }
     if (sj.started === false) {
-      box.innerHTML = '<div class="row bad">扫描启动失败 (raw=' + sj.raw + ')：稍等几秒重试</div>';
+      box.innerHTML = sj.raw === -3
+        ? '<div class="row dim">本板用有线以太网（P4-ETH-M），没有 Wi-Fi 可扫描/连接</div>'
+        : '<div class="row bad">扫描启动失败 (raw=' + sj.raw + ')：稍等几秒重试</div>';
       return;
     }
     for (let i = 0; i < 40; i++) {
@@ -1269,7 +1360,9 @@ async function scanWifi(){
       try { j = JSON.parse(await apiText('/scan')); } catch (e) { continue; }
       if (j.status === 'running') continue;
       if (j.ok === false || j.status === 'failed') {
-        box.innerHTML = '<div class="row bad">扫描失败 (raw=' + j.raw + ')：稍后再试</div>';
+        box.innerHTML = j.raw === -3
+          ? '<div class="row dim">本板用有线以太网（P4-ETH-M），没有 Wi-Fi 可扫描/连接</div>'
+          : '<div class="row bad">扫描失败 (raw=' + j.raw + ')：稍后再试</div>';
         return;
       }
       renderWifiList(j.networks || []);
@@ -1339,12 +1432,13 @@ static void handleUi() {
 
 // F1: keep the STA link alive (reconnect every 10s while disconnected).
 static void sta_supervise() {
+  if (!net_has_wifi()) return;
   if (g_sta_ssid.length() == 0) return;
   uint32_t now = millis();
   if ((uint32_t)(now - g_sta_last_try) < 10000u) return;
   g_sta_last_try = now;
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.reconnect();
+  if (!net_sta_up()) {
+    net_sta_reconnect();
   }
 }
 
@@ -1409,14 +1503,22 @@ void setup() {
   MSC.begin(BLOCK_COUNT, SECTOR_SIZE);   // stores geometry; must precede USB.begin()
   USB.begin();
 
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.setHostname(MDNS_NAME);
-  WiFi.softAP(AP_SSID, AP_PASS);
-  WiFi.setAutoReconnect(true);
-  WiFi.setSleep(false);
-  if (g_sta_ssid.length()) {
-    WiFi.begin(g_sta_ssid.c_str(), g_sta_pass.length() ? g_sta_pass.c_str() : NULL);
+#if NET_P4
+  const bool net_eth = p4NetBegin();   // probe ETH-M PHY; else prepare hosted SDIO pins (+ C5 clock)
+#else
+  const bool net_eth = false;
+#endif
+  (void)net_eth;
+  if (!net_eth) {
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.setHostname(MDNS_NAME);
+    WiFi.softAP(AP_SSID, AP_PASS);
+    WiFi.setAutoReconnect(true);
+    WiFi.setSleep(false);
+    if (g_sta_ssid.length()) {
+      net_sta_begin(g_sta_ssid, g_sta_pass);
+    }
   }
   if (MDNS.begin(MDNS_NAME)) {
     MDNS.addService("http", "tcp", 80);
@@ -1442,6 +1544,9 @@ void setup() {
 
 void loop() {
   server.handleClient();
+#if NET_P4
+  p4NetPoll();
+#endif
   sta_supervise();
   agent_retrigger_supervise();
   delay(2);
