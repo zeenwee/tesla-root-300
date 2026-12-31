@@ -8,7 +8,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 
 ---
 
-## 特性（v2，F1–F11）
+## 特性（v2，F1–F12）
 
 | # | 功能 | 说明 |
 |---|---|---|
@@ -21,11 +21,12 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 | F4 | `/config?fixip=<url>` | 写入 NVS `fixip_url`；`/` 与 `/config` 回显 `fixip_set` |
 | F5 | agent 设备自愈 | 按 `/sys/block/sd*/size == 262144`（128 MiB）自动找设备节点，每 15 轮复检（不再写死 `/dev/sda`） |
 | F6 | 心跳 + 重触发 | `msc_write` 命中 LBA 131400..131460 记心跳；车机扫过盘但 45s 无心跳时 `MSC.mediaPresent(false→true)` 重枚举（最多 6 次、退避 15s 递增），重触发车机 udev pvscan |
-| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f10`） |
+| F7 | 遥测 | `GET /` 增加 `agent_alive`、`last_agent_age`、`fixip_set`、`replug_count`、`sta_ssid`、`fw`（`v2f11`） |
 | F8 | **Wi-Fi 连接界面** | `GET /scan?start=1`（异步）+ `GET /scan` 轮询返回附近 2.4GHz Wi-Fi 列表；`/ui` 提供「扫描 → 点选 SSID → 输密码 → 连接 / 忘记」界面（可连任意 2.4GHz 热点，不限于编译期默认值） |
 | F9 | **自动安装 PlaidBox** | agent 在 root 后的自动流程里后台下载并执行 `DEFAULT_PLAIDBOX_URL`（默认官方 `https://plaidbox.lolis.in/install.sh`）；已安装且已挂载则跳过重装；`/config?plaidbox=<url>` 可改/清空（空串=禁用）；`/` 与 `/config` 增加 `plaidbox_set`；安装日志在车机 `/tmp/pb_install.log` |
 | F10 | **流程进度 UI** | agent 把当前阶段写成 `"<stage>\|<text>\n"` 到 LBA 131600（`PROG_LBA`，512B），跑 install.sh 时每 2s 把最新一行输出写回；`/` 增加 `flow_stage`（0–5）/`flow_text`/`flow_age`；`/ui` 顶部新增「流程进度」卡片：6 步列表（连接 2.4GHz Wi-Fi → 车机扫描 → root → SSH 引导 → PlaidBox → 完成）+ 进度条 + 最新消息与更新时间 |
 | F11 | **Atom 车机支持（Intel MCU2 / ice）** | 新增第二套 LVM 载荷 `usb_blob_atom.h`：在 AMD `B_66030` 上只改 stripe `pe49` 417287→433687（=0x69c77+0x1A0）与 `pe61` 266562673→266586921（0xfe3cb29），并重算 LVM2 两处 CRC（mda_header + raw_locn[0]）；`sha256 5ea143f9…75e2e`。`POST /config?chip=amd|atom|auto`（默认 `auto`）；`auto` 时每次 F6 重枚举在 AMD↔Atom 间交替（上限 6 次 → 各 3 次）；`/` 与 `/config` 增加 `chip`（模式）/`blob`（生效载荷）；`/ui` 新增「车机平台（LVM 载荷）」卡片 |
+| F12 | **官方 App 自动安装** | PlaidBox 就绪后，agent 按 `DEFAULT_APPS` / NVS `apps` 补装缺失的官方 App（默认 6 个：`sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one`）：`appstore-ctl.sh install /tmp/pb_req.json`（参数必须是文件），已装（`installed.json` 命中该 id）跳过，单个失败重试 1 次并继续，结果写进 `flow_text`（`App i/n <id> 安装成功/失败`）；`/config?apps=<列表>`（逗号/空格分隔，≤200 字符，空串=关闭）；`/` 与 `/config` 增加 `apps_set`/`apps`；`/ui` 新增「官方 App 自动安装」卡片 |
 
 ---
 
@@ -70,7 +71,7 @@ ESP32-S3 伪装成的 128 MiB USB 盘（含 LVM PV 恶意元数据），用于 T
 ```
 tesla-root-300/
 ├─ firmware/esp32-lvm-gadget/
-│  ├─ esp32-lvm-gadget.ino   # 固件源码（v2 F1–F11；顶部有 6 个 DEFAULT_* 可填）
+│  ├─ esp32-lvm-gadget.ino   # 固件源码（v2 F1–F12；顶部有 7 个 DEFAULT_* 可填）
 │  ├─ usb_blob_cmd.h         # B_66030 LVM PV blob（AMD；来自上游 esp32-lvm-gadget，未改）
 │  └─ usb_blob_atom.h        # Atom（Intel MCU2 / ice）变体：pe49/pe61 调参 + 重算 LVM2 两处 CRC
 ├─ tools/
@@ -121,7 +122,7 @@ USBMode=default,CDCOnBoot=default,MSCOnBoot=default,DFUOnBoot=default,FlashMode=
 
 ### 可选：编译期默认值（零接触）
 
-`.ino` 顶部 6 个宏（前 4 个与 token 本仓库默认留空，`DEFAULT_PLAIDBOX_URL` 保留官方安装地址，`DEFAULT_CHIP` 默认 `auto`）：
+`.ino` 顶部 7 个宏（热点/密码/fixip/token 本仓库默认留空，`DEFAULT_PLAIDBOX_URL` 保留官方安装地址，`DEFAULT_CHIP` 默认 `auto`，`DEFAULT_APPS` 默认 6 个官方 App）：
 
 ```cpp
 #define DEFAULT_STA_SSID      ""   // 例如 "MyHotspot2G"
@@ -129,6 +130,7 @@ USBMode=default,CDCOnBoot=default,MSCOnBoot=default,DFUOnBoot=default,FlashMode=
 #define DEFAULT_FIXIP_URL     ""   // 例如 "http://192.168.1.100:8000/fixip.sh?t=YOUR_TOKEN"
 #define DEFAULT_PLAIDBOX_URL  "https://plaidbox.lolis.in/install.sh"   // 置 "" 可禁用自动安装
 #define DEFAULT_CHIP          "auto"   // "auto"（AMD↔Atom 自动交替）| "amd" | "atom"
+#define DEFAULT_APPS          "sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one"   // 自动补装的官方 App；置 "" 可关闭
 #define DEFAULT_TOKEN         ""   // 控制 token（空 = 首次启动随机生成）
 ```
 
@@ -164,12 +166,13 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
 3. **配置自动 SSH（F3，可选但推荐）**：`POST /config?fixip=http://<PC_WLAN_IP>:8000/fixip.sh?t=<fixip_token>`
    - 该 URL 是 root 后 agent 自动拉取的引导脚本，通常由 PC 侧工具（如 [Tesla-USB-Root](https://github.com/Kaiser-DMr/Tesla-USB-Root) 的「只启动 SSH 通道」）生成 `fixip.sh`（装 sshd:2222 + revwatch 反向隧道到 PC:2222，本地 `127.0.0.1:2200` 即车机 root shell）。
 4. **车机侧**：车机 Wi-Fi 连一次同一个热点并保存；把板子插到车机**副驾手套箱 USB-A 数据口**（中控/后排 Type-C 为纯充电口）。板子被发现并扫描后自动 root →（若配了 fixip）自动建立 SSH 隧道 →（若 plaidbox_url 非空）自动下载并安装 PlaidBox。
+4c. **官方 App（F12）**：PlaidBox 就绪后自动补装缺失的 6 个官方 App（`sys.hud`、`tesla.toolbox`、`carplay.native`、`root.cockpit`、`tailscale.vpn`、`zerotier.one`，已装的跳过，单个失败重试 1 次）；不需要就 `POST /config?apps=`（空串）或在 `/ui` 的「官方 App 自动安装」卡片关闭/自定义列表。
 4b. **车机平台（F11）**：默认 `chip=auto`，先试 AMD；Atom（Intel MCU2 / ice）车机 45 秒内无 agent 心跳时，F6 重枚举会自动切到 Atom 载荷（最多 6 次 → 各 3 次）。也可 `POST /config?chip=atom` 固定或在 `/ui` 的「车机平台（LVM 载荷）」卡片里点选。
 5. **PlaidBox**：F9 默认自动安装（`https://plaidbox.lolis.in/install.sh`），装好且已挂载时会跳过；想关闭用 `POST /config?plaidbox=`（空串）。也可经 SSH 隧道手动重装：
    `ssh -i <id_tesla> -p 2200 root@127.0.0.1 "curl -fsSL https://plaidbox.lolis.in/install.sh | bash"`
    （PlaidBox 为第三方项目：[jiahao2333/PlaidBox](https://github.com/jiahao2333/PlaidBox)）
 
-验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f10"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
+验证：`GET http://192.168.4.1/`（或 STA IP）看 `fw: "v2f11"`、`sta_connected`、`fixip_set`、`plaidbox_set`、`chip`、`blob`、`agent_alive`、`replug_count`、`flow_stage/flow_age/flow_text` 等；`/ui` 顶部「流程进度」卡片会显示当前步骤与最新进度；详见 [docs/操作说明.md](docs/操作说明.md)。
 
 ---
 
@@ -179,14 +182,14 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/` | 公开 | 状态 JSON：`img/reads/writes/read_sector0/read_label/read_mda/read_other/startstop/first_read_lba/cmd_id/out_len/ap_ip/sta_connected/sta_ip/rssi/host/uptime/agent_alive/last_agent_age/fixip_set/plaidbox_set/replug_count/sta_ssid/fw/flow_stage/flow_age/flow_text/chip/blob` |
+| GET | `/` | 公开 | 状态 JSON：`img/reads/writes/read_sector0/read_label/read_mda/read_other/startstop/first_read_lba/cmd_id/out_len/ap_ip/sta_connected/sta_ip/rssi/host/uptime/agent_alive/last_agent_age/fixip_set/plaidbox_set/replug_count/sta_ssid/fw/flow_stage/flow_age/flow_text/chip/blob/apps_set/apps` |
 | GET | `/events` | 公开 | SCSI 事件日志（最近 160 条） |
 | GET | `/ui` | 公开 | Web 控制台（AP 访问自动内嵌 token；STA 访问需手动填 token） |
 | GET | `/token` | AP 或 token | 控制 token |
 | GET/POST | `/cmd?x=CMD` 或 raw body | 特权 | 下发命令（单行 ≤480 字节）→ `ok id=… len=…` |
 | GET | `/out` | 特权 | `STATUS=done|pending / ID / RC / LEN / ---` + 输出（≤16 KB） |
 | GET | `/reset` | 特权 | 清遥测计数 |
-| POST | `/config` | 特权 | `ssid=&pass=`（保存并重连 STA）、`forget=1`（清 Wi-Fi）、`token=`/`gen_token=1`、`fixip=<url>`（≤200 字符 `[A-Za-z0-9._~:/?&=%+-]`；空=清空）、`plaidbox=<url>`（同上规则；空=禁用自动安装）、`chip=amd|atom|auto`（车机平台：固定 AMD / 固定 Atom / 自动交替，默认 `auto`） |
+| POST | `/config` | 特权 | `ssid=&pass=`（保存并重连 STA）、`forget=1`（清 Wi-Fi）、`token=`/`gen_token=1`、`fixip=<url>`（≤200 字符 `[A-Za-z0-9._~:/?&=%+-]`；空=清空）、`plaidbox=<url>`（同上规则；空=禁用自动安装）、`chip=amd|atom|auto`（车机平台：固定 AMD / 固定 Atom / 自动交替，默认 `auto`）、`apps=<app_id 列表>`（逗号/空格分隔，≤200 字符；空=关闭自动装 App） |
 | GET | `/scan?start=1` | 特权 | 启动异步 Wi-Fi 扫描 → `{ok,started,raw}` |
 | GET | `/scan` | 特权 | 轮询：`{ok:true,status:"running"}` / `{ok:true,status:"done",count,raw,networks:[{ssid,rssi,sec,ch}]}` / `{ok:false,status:"failed",raw}` |
 
@@ -201,6 +204,7 @@ pwsh -File tools\flash.ps1 -Full        # 写 16MB merged.bin @0x0（清空 NVS�
 - 车机重启后 `/tmp` 与内存挂载失效：需等板子重新触发（F6 或拔插）让 agent 自动 `fixip` 重建隧道（F9 也会在检测到未挂载时重装）；PlaidBox 用同一条 install 命令可 3 秒重激活。
 - F10 的进度文本由车机 agent 写回 LBA 131600，agent 未跑起来前（stage 0–3：Wi-Fi → 车机扫描 → 等 agent → 已 root）由板子按自身遥测推断；`flow_age` 为距最近一次写入的秒数（从未写入时为一个极大值）。
 - F11 的 Atom（Intel MCU2 / ice）参数来自社区（tesla-rootssh issue #24）在 Atom 300.12 的实测候选，**未在本仓库作者车上做 Atom 实车验证**；选错平台的表现为 `pvscan` 读完元数据后静默退出（`read_mda=true` 而 `agent_alive=false`）。
+- F12 自动装 App 走的是车机上的 `appstore-ctl.sh install`（在线拉包），依赖车机外网且 PlaidBox 已就绪；App 的 app_id 以商店目录为准。手动兜底：`/ui` root 命令框 `printf '{"app_id":"<id>"}' > /tmp/pb_req.json && /opt/games/usr/appstore/appstore-ctl.sh install /tmp/pb_req.json`；日志 `/tmp/pb_app_<id>.log`。
 
 ---
 

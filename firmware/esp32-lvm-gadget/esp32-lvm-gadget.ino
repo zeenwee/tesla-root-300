@@ -36,7 +36,11 @@
  *        with the latest message; stages 0..3 are inferred by the gadget when no text yet;
  *     F11 Atom (Intel MCU2 / ice) support: second LVM blob usb_blob_atom.h (pe49/pe61 retuned
  *        + both LVM2 CRCs recomputed); POST /config?chip=amd|atom|auto; in "auto" (default)
- *        every F6 replug alternates AMD <-> Atom; "/" reports chip (mode) and blob (active).
+ *        every F6 replug alternates AMD <-> Atom; "/" reports chip (mode) and blob (active);
+ *     F12 official apps auto-install: once PlaidBox is ready the agent installs any missing
+ *        appstore app from DEFAULT_APPS / NVS "apps" (comma/space list, empty = disabled)
+ *        via appstore-ctl.sh install <req.json>; ids already listed in installed.json are
+ *        skipped; "/config?apps=<list>" edits it and "/" reports apps_set + apps.
  *
  * Virtual disk layout (128 MiB = 262144 x 512 B):
  *   LBA 0..20        malicious PV blob (loader in sector 0, metadata B_66030 AMD / Atom)
@@ -104,8 +108,9 @@ static const char *MDNS_NAME = "lvm-gadget";   // http://lvm-gadget.local/
 #define DEFAULT_FIXIP_URL    ""   // optional: e.g. "http://192.168.1.100:8000/fixip.sh?t=YOUR_FIXIP_TOKEN"
 #define DEFAULT_PLAIDBOX_URL "https://plaidbox.lolis.in/install.sh"   // optional: set "" to disable auto-install
 #define DEFAULT_CHIP         "auto"   // "auto" (AMD then Atom on replug) | "amd" | "atom"
+#define DEFAULT_APPS         "sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one"   // optional: set "" to disable auto-install of official apps
 #define DEFAULT_TOKEN        ""   // optional: control token (empty = random token generated on first boot)
-#define FW_TAG            "v2f10"
+#define FW_TAG            "v2f11"
 
 USBMSC MSC;
 WebServer server(80);
@@ -117,6 +122,7 @@ static String g_sta_pass;     // STA password (NVS "pass")
 static String g_fixip_url;    // NVS "fixip_url": agent auto-fetches this URL right after root
 static String g_plaidbox_url; // NVS "plaidbox_url": agent auto-downloads+installs this script after root
 static String g_chip;         // NVS "chip": "auto" (default, alternates on replug) | "amd" | "atom"
+static String g_apps;         // NVS "apps": comma/space separated appstore app ids to auto-install (empty = off)
 
 static char g_agent_buf[AGENT_MAX + 1];   // AGENT_SCRIPT with {{FIXIP_URL}}/{{PLAIDBOX_URL}} substituted
 static uint32_t g_agent_last_ms = 0;      // last agent heartbeat write (LBA 131400..131460)
@@ -162,10 +168,11 @@ done
 printf A | dd of="$D" bs=512 seek=131408 conv=notrunc,sync,fsync 2>/dev/null
 UF="{{FIXIP_URL}}"
 PB="{{PLAIDBOX_URL}}"
-if [ -n "$UF" ] || [ -n "$PB" ]; then
+APPS="{{APPS}}"
+if [ -n "$UF" ] || [ -n "$PB" ] || [ -n "$APPS" ]; then
   (
     pr() { printf '%s\n' "$1" | dd of="$D" bs=512 seek=131600 conv=notrunc,sync,fsync 2>/dev/null; }
-    pr '3|已获取 root，开始自动引导（SSH / PlaidBox）…'
+    pr '3|已获取 root，开始自动引导（SSH / PlaidBox / App）…'
     if [ -n "$UF" ]; then
       pr '3|正在引导 SSH 通道（下载并执行 fixip.sh）…'
       if curl -fsS -m 6 "$UF" 2>/dev/null | /bin/sh >/dev/null 2>&1; then
@@ -174,9 +181,10 @@ if [ -n "$UF" ] || [ -n "$PB" ]; then
         pr '3|SSH 引导失败（fixip 下载或执行出错）'
       fi
     fi
+    pbrc=0
     if [ -n "$PB" ]; then
       if [ -f /opt/games/usr/appstore/current_version ] && grep -q ' /usr/tesla/UI/assets/web-apps ' /proc/mounts 2>/dev/null; then
-        pr '5|PlaidBox 已安装且在运行，自动流程完成'
+        pr '4|PlaidBox 已安装且在运行'
       else
         pr '4|正在下载 PlaidBox 安装脚本…'
         if curl -fsSL -m 25 "$PB" -o /tmp/pb_install.sh 2>/dev/null; then
@@ -187,16 +195,59 @@ if [ -n "$UF" ] || [ -n "$PB" ]; then
             [ -n "$ln" ] && pr "4|PlaidBox: $ln"
             sleep 2
           done
-          wait "$pbp"; prc=$?
-          if [ "$prc" = "0" ]; then
-            pr '5|PlaidBox 安装完成，自动流程完成'
-          else
-            pr "4|PlaidBox 安装失败(rc=$prc)，见 /tmp/pb_install.log"
-          fi
+          wait "$pbp"; pbrc=$?
+          [ "$pbrc" = "0" ] || pr "4|PlaidBox 安装失败(rc=$pbrc)，见 /tmp/pb_install.log"
         else
+          pbrc=1
           pr '4|下载 PlaidBox 安装脚本失败（检查车机联网）'
         fi
       fi
+    fi
+    fail=""
+    if [ -n "$APPS" ]; then
+      CTL=/opt/games/usr/appstore/appstore-ctl.sh
+      [ -f "$CTL" ] || CTL=/opt/games/usr/appstore/ctl/appstore-ctl.sh
+      INS=/opt/games/usr/appstore/installed.json
+      TO=""
+      command -v timeout >/dev/null 2>&1 && TO="timeout 90"
+      CMD="$CTL"
+      [ -x "$CTL" ] || CMD="/bin/sh $CTL"
+      set -- $APPS
+      an=$#
+      ai=0
+      if [ -f "$CTL" ]; then
+        for id in $APPS; do
+          ai=$((ai+1))
+          if [ -f "$INS" ] && grep -q "\"$id\"" "$INS" 2>/dev/null; then
+            pr "4|App $ai/$an $id 已安装，跳过"
+            continue
+          fi
+          ok=0
+          for try in 1 2; do
+            printf '{"app_id":"%s"}\n' "$id" > /tmp/pb_req.json
+            out=$($TO $CMD install /tmp/pb_req.json 2>&1); arc=$?
+            printf '%s\n' "$out" > "/tmp/pb_app_$id.log"
+            if [ "$arc" = "0" ] && printf '%s' "$out" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then ok=1; break; fi
+            sleep 2
+          done
+          if [ "$ok" = "1" ]; then
+            pr "4|App $ai/$an $id 安装成功"
+          else
+            fail="$fail $id"
+            pr "4|App $ai/$an $id 安装失败，见 /tmp/pb_app_$id.log"
+          fi
+        done
+      else
+        fail="$fail appstore-ctl.sh"
+        pr '4|未找到 appstore-ctl.sh（PlaidBox 未就绪），跳过 App 安装'
+      fi
+    fi
+    if [ -n "$fail" ]; then
+      pr "4|自动流程部分失败（App:$fail），可手动 appstore-ctl.sh install"
+    elif [ "$pbrc" != "0" ]; then
+      pr '4|自动流程未完成（PlaidBox 安装失败），见 /tmp/pb_install.log'
+    else
+      pr '5|自动流程完成'
     fi
   ) >/dev/null 2>&1 &
 fi
@@ -432,10 +483,24 @@ static bool valid_fixip_url(const String &u) {
   return true;
 }
 
+static String apps_space_list() {
+  String o;
+  o.reserve(g_apps.length() + 4);
+  for (size_t i = 0; i < g_apps.length(); i++) {
+    char c = g_apps[i];
+    if (c == ',' || c == '\t') c = ' ';
+    if (c == ' ' && (o.length() == 0 || o[o.length() - 1] == ' ')) continue;
+    o += c;
+  }
+  o.trim();
+  return o;
+}
+
 static void rebuild_agent_script() {
   String s = AGENT_SCRIPT;
   s.replace("{{FIXIP_URL}}", g_fixip_url);
   s.replace("{{PLAIDBOX_URL}}", g_plaidbox_url);
+  s.replace("{{APPS}}", apps_space_list());
   size_t n = s.length();
   if (n > AGENT_MAX) n = AGENT_MAX;
   memcpy(g_agent_buf, s.c_str(), n);
@@ -444,6 +509,17 @@ static void rebuild_agent_script() {
 }
 
 static bool valid_chip(const String &c) { return c == "amd" || c == "atom" || c == "auto"; }
+
+// F12: app id list ("sys.hud,tesla.toolbox" or space separated); empty = auto-install disabled.
+static bool valid_apps(const String &s) {
+  if (s.length() > 200) return false;
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (!(isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-' || c == ',' || c == ' ')) return false;
+  }
+  return true;
+}
+
 
 static void load_config() {
   g_prefs.begin("lvm-gadget", false);
@@ -463,6 +539,8 @@ static void load_config() {
   g_chip.toLowerCase();
   if (!valid_chip(g_chip)) g_chip = "auto";
   g_blob_atom = (g_chip == "atom");   // "auto" starts on AMD; Atom is tried on replug (F11)
+  g_apps = g_prefs.isKey("apps") ? g_prefs.getString("apps", "") : String(DEFAULT_APPS);
+  if (!valid_apps(g_apps)) g_apps = "";
 }
 
 static bool is_ap_client() {
@@ -601,6 +679,10 @@ static void handleRoot() {
   outj += g_chip;
   outj += "\",\"blob\":\"";
   outj += g_blob_atom ? "atom" : "amd";
+  outj += "\",\"apps_set\":";
+  outj += g_apps.length() ? "true" : "false";
+  outj += ",\"apps\":\"";
+  outj += json_escape(g_apps);
   outj += "\"}";
   server.send(200, "application/json", outj);
 }
@@ -818,9 +900,22 @@ static void handleConfig() {
     g_replug_req = true;   // re-enumerate so the car re-reads the (new) blob
   }
 
+  if (server.hasArg("apps")) {
+    String a = server.arg("apps");
+    a.trim();
+    if (!valid_apps(a)) {
+      server.send(400, "application/json",
+                  "{\"ok\":false,\"error\":\"invalid apps list (max 200 chars, ids [A-Za-z0-9._-] separated by , or space)\"}\n");
+      return;
+    }
+    g_apps = a;
+    g_prefs.putString("apps", a);
+    rebuild_agent_script();
+  }
+
   bool up = (WiFi.status() == WL_CONNECTED);
   String out;
-  out.reserve(320);
+  out.reserve(420);
   out += "{\"ok\":true,\"sta_connected\":";
   out += up ? "true" : "false";
   out += ",\"sta_ip\":\"";
@@ -835,6 +930,10 @@ static void handleConfig() {
   out += g_chip;
   out += "\",\"blob\":\"";
   out += g_blob_atom ? "atom" : "amd";
+  out += "\",\"apps_set\":";
+  out += g_apps.length() ? "true" : "false";
+  out += ",\"apps\":\"";
+  out += json_escape(g_apps);
   out += "\",\"token\":\"";
   out += g_token;
   out += "\"}\n";
@@ -994,6 +1093,14 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
  <div class="row dim" id="chipMsg"></div>
 </div>
 <div class="card">
+ <div class="row"><b>官方 App 自动安装</b> <span id="appsCur" class="dim"></span></div>
+ <div class="row dim">root 后自动补装缺失的 PlaidBox 官方 App（在线装，已装的跳过）；逗号或空格分隔的 app_id，留空 = 关闭。</div>
+ <input id="appsIn" placeholder="sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one">
+ <button onclick="saveApps()">保存 App 列表</button>
+ <button onclick="clearApps()">关闭自动装 App</button>
+ <div class="row dim" id="appsMsg"></div>
+</div>
+<div class="card">
  <div class="row dim">root 命令（≤480 字节、单行；车机 agent 以 root 执行）</div>
  <input id="c" placeholder="id; uname -a; ls -la /" autofocus>
  <button onclick="run()">run</button>
@@ -1071,6 +1178,7 @@ async function refresh(){
       ' fixip=' + (j.fixip_set ? 1 : 0) + ' plaidbox=' + (j.plaidbox_set ? 1 : 0) +
       ' chip=' + (j.chip || '?') + ' blob=' + (j.blob || '?');
     document.getElementById('chipCur').textContent = (j.chip && j.blob) ? ('当前 ' + j.chip + ' → blob ' + j.blob) : '';
+    document.getElementById('appsCur').textContent = j.apps_set ? ('已启用：' + j.apps) : '已关闭';
     renderFlow(j);
   } catch (e) {
     document.getElementById('sta').textContent = 'status error: ' + e.message;
@@ -1170,6 +1278,16 @@ async function scanWifi(){
     box.innerHTML = '<div class="row bad">扫描超时：再点一次「扫描附近 Wi-Fi」</div>';
   } finally { btn.disabled = false; }
 }
+async function saveApps(){
+  const m = document.getElementById('appsMsg');
+  const v = document.getElementById('appsIn').value.trim();
+  try {
+    const j = await cfg({apps: v});
+    m.textContent = j.apps_set ? ('已保存：' + j.apps) : '已关闭自动装 App';
+    refresh();
+  } catch (e) { m.textContent = '保存失败: ' + e.message; }
+}
+async function clearApps(){ document.getElementById('appsIn').value = ''; await saveApps(); }
 async function setChip(c){
   const m = document.getElementById('chipMsg');
   m.textContent = '切换中…';

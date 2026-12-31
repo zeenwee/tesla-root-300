@@ -4,14 +4,14 @@
 <script>
 (function(){
   var S = {
-    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f10',chip:'auto',blob:'amd',flow_stage:4,flow_age:2,flow_text:'PlaidBox: ==> [3/5] 零数据丢失解压安装到 /opt/games/usr/appstore ...'}),
+    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f11',chip:'auto',blob:'amd',apps_set:true,apps:'sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one',flow_stage:4,flow_age:2,flow_text:'PlaidBox: ==> [3/5] 零数据丢失解压安装到 /opt/games/usr/appstore ...'}),
     '/scan': JSON.stringify({ok:true,status:'done',count:5,raw:5,networks:[{ssid:'MyHotspot2G',rssi:-45,sec:3,ch:11},{ssid:'HomeWiFi_2.4G',rssi:-62,sec:4,ch:6},{ssid:'iPhone 热点',rssi:-71,sec:3,ch:1},{ssid:'FreeWiFi-Guest',rssi:-80,sec:0,ch:3},{ssid:'Office-AP-5G',rssi:-88,sec:3,ch:149}]}),
     '/out': 'STATUS=done\nID=1\nRC=0\nLEN=24\n---\nuid=0(root) gid=0(root)\n'
   };
   function mk(t){ return {ok:true,status:200,text:function(){return Promise.resolve(t);},json:function(){return Promise.resolve(JSON.parse(t));}}; }
   window.fetch = function(url, opts){
     var u = String(url), p = u.split('?')[0];
-    if (p === '/config') return Promise.resolve(mk(JSON.stringify({ok:true,sta_connected:true,sta_ip:'192.168.1.39',ssid:'HomeWiFi_2.4G',fixip_set:true,plaidbox_set:true,chip:'auto',blob:'amd',token:'demo-token-12345678'})));
+    if (p === '/config') return Promise.resolve(mk(JSON.stringify({ok:true,sta_connected:true,sta_ip:'192.168.1.39',ssid:'HomeWiFi_2.4G',fixip_set:true,plaidbox_set:true,chip:'auto',blob:'amd',apps_set:true,apps:'sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one',token:'demo-token-12345678'})));
     if (p === '/cmd') return Promise.resolve(mk('ok id=1 len=2\n'));
     if (p === '/scan' && u.indexOf('start=1') >= 0) return Promise.resolve(mk('{"ok":true,"started":true,"raw":-1}'));
     return Promise.resolve(mk(S[p] !== undefined ? S[p] : '{"ok":true}'));
@@ -59,6 +59,14 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
  <button onclick="setChip('amd')">AMD</button>
  <button onclick="setChip('atom')">Atom</button>
  <div class="row dim" id="chipMsg"></div>
+</div>
+<div class="card">
+ <div class="row"><b>官方 App 自动安装</b> <span id="appsCur" class="dim"></span></div>
+ <div class="row dim">root 后自动补装缺失的 PlaidBox 官方 App（在线装，已装的跳过）；逗号或空格分隔的 app_id，留空 = 关闭。</div>
+ <input id="appsIn" placeholder="sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one">
+ <button onclick="saveApps()">保存 App 列表</button>
+ <button onclick="clearApps()">关闭自动装 App</button>
+ <div class="row dim" id="appsMsg"></div>
 </div>
 <div class="card">
  <div class="row dim">root 命令（≤480 字节、单行；车机 agent 以 root 执行）</div>
@@ -138,6 +146,7 @@ async function refresh(){
       ' fixip=' + (j.fixip_set ? 1 : 0) + ' plaidbox=' + (j.plaidbox_set ? 1 : 0) +
       ' chip=' + (j.chip || '?') + ' blob=' + (j.blob || '?');
     document.getElementById('chipCur').textContent = (j.chip && j.blob) ? ('当前 ' + j.chip + ' → blob ' + j.blob) : '';
+    document.getElementById('appsCur').textContent = j.apps_set ? ('已启用：' + j.apps) : '已关闭';
     renderFlow(j);
   } catch (e) {
     document.getElementById('sta').textContent = 'status error: ' + e.message;
@@ -237,6 +246,16 @@ async function scanWifi(){
     box.innerHTML = '<div class="row bad">扫描超时：再点一次「扫描附近 Wi-Fi」</div>';
   } finally { btn.disabled = false; }
 }
+async function saveApps(){
+  const m = document.getElementById('appsMsg');
+  const v = document.getElementById('appsIn').value.trim();
+  try {
+    const j = await cfg({apps: v});
+    m.textContent = j.apps_set ? ('已保存：' + j.apps) : '已关闭自动装 App';
+    refresh();
+  } catch (e) { m.textContent = '保存失败: ' + e.message; }
+}
+async function clearApps(){ document.getElementById('appsIn').value = ''; await saveApps(); }
 async function setChip(c){
   const m = document.getElementById('chipMsg');
   m.textContent = '切换中…';
