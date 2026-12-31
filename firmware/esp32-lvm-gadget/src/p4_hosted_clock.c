@@ -6,6 +6,7 @@
 //   - __wrap_esp_hosted_sdio_set_config() 在把配置交给库之前改 clock_freq_khz，
 //     然后调用 __real_esp_hosted_sdio_set_config()。
 // 未设置覆盖时（C6 / 默认）行为与不包 --wrap 完全一致。
+#include "sdkconfig.h"   // defines CONFIG_IDF_TARGET_* (needed outside Arduino.h)
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 #include <stdint.h>
 #include <stdbool.h>

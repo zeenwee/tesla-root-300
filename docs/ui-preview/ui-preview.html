@@ -4,7 +4,7 @@
 <script>
 (function(){
   var S = {
-    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f12',chip:'auto',blob:'amd',apps_set:true,apps:'sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one',flow_stage:4,flow_age:2,flow_text:'PlaidBox: ==> [3/5] 零数据丢失解压安装到 /opt/games/usr/appstore ...'}),
+    '/': JSON.stringify({img:'B_66030',reads:128,writes:24,read_sector0:true,read_label:true,read_mda:true,read_other:true,startstop:false,first_read_lba:0,cmd_id:0,out_len:0,ap_ip:'192.168.4.1',sta_connected:true,sta_ip:'192.168.1.39',rssi:-57,host:'lvm-gadget.local',uptime:2733,agent_alive:true,last_agent_age:1,fixip_set:true,plaidbox_set:true,replug_count:0,sta_ssid:'MyHotspot2G',fw:'v2f13',chip:'atom',blob:'atom',atom_cand:58,atom_d:416,atom_fixed:false,auto_locked:false,apps_set:true,apps:'sys.hud,tesla.toolbox,carplay.native,root.cockpit,tailscale.vpn,zerotier.one',flow_stage:4,flow_age:2,flow_text:'PlaidBox: ==> [3/5] 零数据丢失解压安装到 /opt/games/usr/appstore ...'}),
     '/scan': JSON.stringify({ok:true,status:'done',count:5,raw:5,networks:[{ssid:'MyHotspot2G',rssi:-45,sec:3,ch:11},{ssid:'HomeWiFi_2.4G',rssi:-62,sec:4,ch:6},{ssid:'iPhone 热点',rssi:-71,sec:3,ch:1},{ssid:'FreeWiFi-Guest',rssi:-80,sec:0,ch:3},{ssid:'Office-AP-5G',rssi:-88,sec:3,ch:149}]}),
     '/out': 'STATUS=done\nID=1\nRC=0\nLEN=24\n---\nuid=0(root) gid=0(root)\n'
   };
@@ -54,7 +54,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;padding:9px;min
 </div>
 <div class="card">
  <div class="row"><b>车机平台（LVM 载荷）</b> <span id="chipCur" class="dim"></span></div>
- <div class="row dim">AMD = Ryzen INFOZ；Atom = Intel MCU2（ice）。「自动」先试 AMD，若 45 秒内没等到 root agent，重插重试时自动换 Atom。</div>
+ <div class="row dim">AMD = Ryzen INFOZ；Atom = Intel MCU2（ice）。「自动」先试 AMD；45 秒没等到 root agent 就重枚举换 Atom，并每 ~16 秒轮换一个 pe49 候选（共 65 个 D 平移，#58 起步），命中即固定；也可 /config?atom_cand=0..64 手动指定。</div>
  <button onclick="setChip('auto')">自动（推荐）</button>
  <button onclick="setChip('amd')">AMD</button>
  <button onclick="setChip('atom')">Atom</button>
@@ -145,7 +145,17 @@ async function refresh(){
       ' cmd_id=' + j.cmd_id + ' out_len=' + j.out_len + ' uptime=' + j.uptime + 's fw=' + (j.fw || '?') +
       ' fixip=' + (j.fixip_set ? 1 : 0) + ' plaidbox=' + (j.plaidbox_set ? 1 : 0) +
       ' chip=' + (j.chip || '?') + ' blob=' + (j.blob || '?');
-    document.getElementById('chipCur').textContent = (j.chip && j.blob) ? ('当前 ' + j.chip + ' → blob ' + j.blob) : '';
+    if (j.chip && j.blob) {
+      let cs = '当前 ' + j.chip + ' → blob ' + j.blob;
+      if (j.blob === 'atom' && typeof j.atom_cand === 'number') {
+        const dd = j.atom_d | 0;
+        cs += ' · 候选 #' + j.atom_cand + ' (D=' + (dd >= 0 ? '+' : '-') + '0x' + Math.abs(dd).toString(16).toUpperCase() + ')' + (j.atom_fixed ? ' 已固定' : '');
+      }
+      if (j.chip === 'auto' && j.auto_locked) cs += ' · 已锁定';
+      document.getElementById('chipCur').textContent = cs;
+    } else {
+      document.getElementById('chipCur').textContent = '';
+    }
     document.getElementById('appsCur').textContent = j.apps_set ? ('已启用：' + j.apps) : '已关闭';
     renderFlow(j);
   } catch (e) {
